@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+    <key>CFBundleIdentifier</key><string>org.edk2sprd.driver.SC9832ETrusty</string>
+    <key>CFBundleName</key><string>SC9832ETrusty</string>
+    <key>CFBundleVersion</key><string>1.0.0</string>
+    <key>IOKitPersonalities</key><dict><key>Trusty hardware keys</key><dict>
+        <key>IOClass</key><string>SC9832ETrusty</string>
+        <key>IOMatchCategory</key><string>SC9832ETrusty</string>
+        <key>IOProviderClass</key><string>IOResources</string>
+        <key>IOResourceMatch</key><string>ArmCpuInterrupts</string>
+        <key>TimeoutMilliseconds</key><integer>5000</integer>
+    </dict></dict>
+</dict></plist>

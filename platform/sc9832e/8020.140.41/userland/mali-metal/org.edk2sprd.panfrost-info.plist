@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>org.edk2sprd.panfrost-info</string>
+    <key>ProgramArguments</key>
+    <array><string>/usr/local/bin/air2nir-gpu</string><string>--gpu-fault-watch</string><string>/var/log/panfrost-fault.plist</string></array>
+    <key>RunAtLoad</key><true/>
+    <key>KeepAlive</key><true/>
+    <key>MinimalBootProfile</key><true/>
+    <key>UserName</key><string>root</string>
+    <key>JetsamProperties</key>
+    <dict>
+        <key>ActiveHardMemoryLimit</key><integer>128</integer>
+        <key>InactiveHardMemoryLimit</key><integer>128</integer>
+    </dict>
+    <key>StandardOutPath</key><string>/var/log/panfrost-info.log</string>
+    <key>StandardErrorPath</key><string>/var/log/panfrost-info.log</string>
+</dict>
+</plist>

@@ -1,0 +1,76 @@
+diff --git a/IOBlockStorageDevice.h b/IOBlockStorageDevice.h
+--- a/IOBlockStorageDevice.h
++++ b/IOBlockStorageDevice.h
+@@ -232,5 +232,5 @@
+ #endif /* TARGET_OS_OSX */
+ 
+-    virtual IOReturn	doSynchronizeCache(void) __attribute__ ((deprecated));
++    virtual IOReturn	doSynchronizeCache(void);
+ 
+     /*!
+diff --git a/IOMediaBSDClient.cpp b/IOMediaBSDClient.cpp
+--- a/IOMediaBSDClient.cpp
++++ b/IOMediaBSDClient.cpp
+@@ -2899,6 +2899,6 @@
+     IOStorageAttributes  attributes;
+     IOMemoryDescriptor * buffer;
+-    register UInt64      byteCount;
+-    register UInt64      byteStart;
++    UInt64               byteCount;
++    UInt64               byteStart;
+     UInt64               mediaSize;
+     MinorSlot *          minor;
+@@ -3579,4 +3579,4 @@
+-                                /* name (fmt) */ "disk%d%s",
+-                                /* name (arg) */ anchorID,
++                                /* name (fmt) */ "disk%u%s",
++                                /* name (arg) */ static_cast<unsigned int>(anchorID),
+                                 /* name (arg) */ slicePath );
+ 
+@@ -3588,4 +3588,4 @@
+-                                /* name (fmt) */ "rdisk%d%s",
+-                                /* name (arg) */ anchorID,
++                                /* name (fmt) */ "rdisk%u%s",
++                                /* name (arg) */ static_cast<unsigned int>(anchorID),
+                                 /* name (arg) */ slicePath );
+ 
+diff --git a/IOFDiskPartitionScheme.cpp b/IOFDiskPartitionScheme.cpp
+--- a/IOFDiskPartitionScheme.cpp
++++ b/IOFDiskPartitionScheme.cpp
+@@ -506,14 +506,11 @@
+     IOMedia * media          = getProvider();
+     UInt64    mediaBlockSize = media->getPreferredBlockSize();
+     UInt64    partitionBase  = 0;
+-    UInt64    partitionSize  = 0;
+ 
+-    // Compute the relative byte position and size of the new partition.
++    // Compute the relative byte position of the new partition.
+ 
+     partitionBase  = OSSwapLittleToHostInt32(partition->relsect) + fdiskBlock;
+-    partitionSize  = OSSwapLittleToHostInt32(partition->numsect);
+     partitionBase *= mediaBlockSize;
+-    partitionSize *= mediaBlockSize;
+ 
+     // Determine whether the partition shares space with the partition map.
+ 
+diff --git a/IOStorage.cpp b/IOStorage.cpp
+--- a/IOStorage.cpp
++++ b/IOStorage.cpp
+@@ -22,5 +22,5 @@
+  */
+ 
+-#define IOLOCKS_INLINE
++#define IOLOCKS_INLINE 1
+ 
+ #include <IOKit/assert.h>
+diff --git a/IORequest.cpp b/IORequest.cpp
+--- a/IORequest.cpp
++++ b/IORequest.cpp
+@@ -60,7 +60,5 @@
+ 
+ void IORequest::waitForCompletion()
+ {
+-	IOReturn retVal = kIOReturnSuccess;
+-
+ 	/* Wait for the request to be completed */
+ 	IOLockLock(fSyncLock);

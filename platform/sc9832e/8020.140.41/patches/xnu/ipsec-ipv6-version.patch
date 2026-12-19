@@ -1,0 +1,13 @@
+diff --git a/bsd/netinet6/esp_output.c b/bsd/netinet6/esp_output.c
+index 633aa08..27f1d9c 100644
+--- a/bsd/netinet6/esp_output.c
++++ b/bsd/netinet6/esp_output.c
+@@ -420,7 +420,7 @@ esp_output(
+ 						iphlen = inner_ip->ip_hl << 2;
+ #endif
+ 						inner_protocol = inner_ip->ip_p;
+-					} else if (IP_VHL_V(inner_ip->ip_vhl) == IPV6_VERSION) {
++					} else if (IP_VHL_V(inner_ip->ip_vhl) == (IPV6_VERSION >> 4)) {
+ 						struct ip6_hdr *inner_ip6 = mtod(md, struct ip6_hdr *);
+ 						iphlen = sizeof(struct ip6_hdr);
+ 						inner_protocol = inner_ip6->ip6_nxt;

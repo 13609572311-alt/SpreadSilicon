@@ -1,0 +1,319 @@
+diff --git a/osfmk/arm/arm_lpae.h b/osfmk/arm/arm_lpae.h
+new file mode 100644
+index 0000000..4b06272
+--- /dev/null
++++ b/osfmk/arm/arm_lpae.h
+@@ -0,0 +1,73 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++#ifndef _ARM_LPAE_H_
++#define _ARM_LPAE_H_
++
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++
++#define ARM_LPAE_PAGE_SHIFT            12
++#define ARM_LPAE_BLOCK_SHIFT           21
++#define ARM_LPAE_ROOT_SHIFT            30
++#define ARM_LPAE_PAGE_BYTES            (UINT64_C(1) << ARM_LPAE_PAGE_SHIFT)
++#define ARM_LPAE_BLOCK_BYTES           (UINT64_C(1) << ARM_LPAE_BLOCK_SHIFT)
++#define ARM_LPAE_TABLE_ENTRIES         (ARM_LPAE_PAGE_BYTES / sizeof(uint64_t))
++#define ARM_LPAE_OUTPUT_MASK           UINT64_C(0x000000fffffff000)
++#define ARM_LPAE_STAGE1_TABLE          UINT64_C(3)
++#define ARM_LPAE_STAGE1_BLOCK          UINT64_C(1)
++#define ARM_LPAE_STAGE1_PAGE           UINT64_C(3)
++#define ARM_LPAE_STAGE1_TYPE_MASK      UINT64_C(3)
++#define ARM_LPAE_STAGE1_AF             (UINT64_C(1) << 10)
++#define ARM_LPAE_STAGE1_INNER_SHARED   (UINT64_C(3) << 8)
++#define ARM_LPAE_STAGE1_NEVER_EXECUTE  (UINT64_C(3) << 53)
++
++typedef uint64_t arm_lpae_table_t[ARM_LPAE_TABLE_ENTRIES];
++
++#define ARM_LPAE_TTBCR_EAE             (UINT32_C(1) << 31)
++#define ARM_LPAE_TTBCR_TXSZ_MASK       UINT32_C(7)
++#define ARM_LPAE_TTBCR_T1SZ_SHIFT      16
++#define ARM_LPAE_TTBCR_T1SZ_MASK       (ARM_LPAE_TTBCR_TXSZ_MASK << ARM_LPAE_TTBCR_T1SZ_SHIFT)
++
++typedef const uint64_t *(*arm_lpae_table_lookup_t)(uint64_t, void *);
++
++// The caller supplies the selected root, its register number, and TTBCR. The pmap lock
++// (or a stopped system) keeps the table hierarchy alive during the walk.
++static inline uint64_t
++arm_lpae_walk(const uint64_t *root, uint32_t va, uint32_t ttbcr, bool upper,
++    arm_lpae_table_lookup_t lookup_table, void *context)
++{
++	unsigned t0sz = ttbcr & ARM_LPAE_TTBCR_TXSZ_MASK;
++	unsigned t1sz = (ttbcr >> ARM_LPAE_TTBCR_T1SZ_SHIFT) & ARM_LPAE_TTBCR_TXSZ_MASK;
++	const uint64_t va_end = UINT64_C(1) << 32;
++	uint64_t lower_end = t0sz != 0 ? va_end >> t0sz : va_end - (t1sz != 0 ? va_end >> t1sz : 0);
++	uint64_t upper_start = t1sz != 0 ? va_end - (va_end >> t1sz) : lower_end;
++	if (upper ? va < upper_start : va >= lower_end) {
++		return 0;
++	}
++
++	unsigned size_offset = upper ? t1sz : t0sz;
++	unsigned shift = size_offset <= 1 ? ARM_LPAE_ROOT_SHIFT : ARM_LPAE_BLOCK_SHIFT;
++	uint32_t index_mask = (UINT32_C(1) << (32 - size_offset - shift)) - 1;
++	const uint64_t *table = root;
++
++	for (;;) {
++		uint64_t descriptor = __atomic_load_n(&table[(va >> shift) & index_mask], __ATOMIC_ACQUIRE);
++		uint64_t kind = descriptor & ARM_LPAE_STAGE1_TYPE_MASK;
++		if (shift == ARM_LPAE_PAGE_SHIFT || kind != ARM_LPAE_STAGE1_TABLE) {
++			uint64_t leaf_kind = shift == ARM_LPAE_PAGE_SHIFT ? ARM_LPAE_STAGE1_PAGE : ARM_LPAE_STAGE1_BLOCK;
++			if (kind != leaf_kind) {
++				return 0;
++			}
++			uint32_t offset_mask = (UINT32_C(1) << shift) - 1;
++			return (descriptor & ARM_LPAE_OUTPUT_MASK & ~(uint64_t)offset_mask) | (va & offset_mask);
++		}
++		table = lookup_table(descriptor & ARM_LPAE_OUTPUT_MASK, context);
++		if (table == NULL) {
++			return 0;
++		}
++		shift -= ARM_LPAE_BLOCK_SHIFT - ARM_LPAE_PAGE_SHIFT;
++		index_mask = ARM_LPAE_TABLE_ENTRIES - 1;
++	}
++}
++
++#endif
+diff --git a/osfmk/arm/arm_lpae_bootstrap.h b/osfmk/arm/arm_lpae_bootstrap.h
+index 2934e9f..a0add22 100644
+--- a/osfmk/arm/arm_lpae_bootstrap.h
++++ b/osfmk/arm/arm_lpae_bootstrap.h
+@@ -2,26 +2,7 @@
+ #ifndef _ARM_LPAE_BOOTSTRAP_H_
+ #define _ARM_LPAE_BOOTSTRAP_H_
+ 
+-#include <stdbool.h>
+-#include <stddef.h>
+-#include <stdint.h>
+-
+-#define ARM_LPAE_PAGE_SHIFT            12
+-#define ARM_LPAE_BLOCK_SHIFT           21
+-#define ARM_LPAE_ROOT_SHIFT            30
+-#define ARM_LPAE_PAGE_BYTES            (UINT64_C(1) << ARM_LPAE_PAGE_SHIFT)
+-#define ARM_LPAE_BLOCK_BYTES           (UINT64_C(1) << ARM_LPAE_BLOCK_SHIFT)
+-#define ARM_LPAE_TABLE_ENTRIES         (ARM_LPAE_PAGE_BYTES / sizeof(uint64_t))
+-#define ARM_LPAE_OUTPUT_MASK           UINT64_C(0x000000fffffff000)
+-#define ARM_LPAE_STAGE1_TABLE          UINT64_C(3)
+-#define ARM_LPAE_STAGE1_BLOCK          UINT64_C(1)
+-#define ARM_LPAE_STAGE1_PAGE           UINT64_C(3)
+-#define ARM_LPAE_STAGE1_TYPE_MASK      UINT64_C(3)
+-#define ARM_LPAE_STAGE1_AF             (UINT64_C(1) << 10)
+-#define ARM_LPAE_STAGE1_INNER_SHARED   (UINT64_C(3) << 8)
+-#define ARM_LPAE_STAGE1_NEVER_EXECUTE  (UINT64_C(3) << 53)
+-
+-typedef uint64_t arm_lpae_table_t[ARM_LPAE_TABLE_ENTRIES];
++#include "arm_lpae.h"
+ 
+ struct arm_lpae_phys_range {
+ 	uint64_t base;
+diff --git a/osfmk/arm/pmap.c b/osfmk/arm/pmap.c
+index 68965c1..a67149e 100644
+--- a/osfmk/arm/pmap.c
++++ b/osfmk/arm/pmap.c
+@@ -73,6 +73,9 @@
+ #include <arm/cpu_capabilities.h>
+ #include <arm/cpu_number.h>
+ #include <arm/machine_cpu.h>
++#if defined(__arm__)
++#include <arm/arm_lpae.h>
++#endif
+ #include <arm/misc_protos.h>
+ #include <arm/pmap/pmap_internal.h>
+ #include <arm/trap.h>
+@@ -775,6 +778,7 @@ static vm_map_size_t pmap_user_va_size(pmap_t pmap);
+ static void pmap_set_reference(ppnum_t pn);
+ 
+ pmap_paddr_t pmap_vtophys(pmap_t pmap, addr64_t va);
++static uint64_t pmap_vtophys_wide(pmap_t pmap, addr64_t va);
+ 
+ static void pmap_switch_user_ttb(pmap_t pmap, pmap_cpu_data_t *cpu_data_ptr);
+ 
+@@ -6621,12 +6625,19 @@ pmap_change_wiring(
+ #endif
+ }
+ 
+-MARK_AS_PMAP_TEXT pmap_paddr_t
+-pmap_find_pa_internal(
++static pmap_paddr_t
++pmap_pa_for_legacy_abi(uint64_t pa)
++{
++	pmap_paddr_t narrow_pa = (pmap_paddr_t)pa;
++	return narrow_pa == pa ? narrow_pa : 0;
++}
++
++MARK_AS_PMAP_TEXT static uint64_t
++pmap_find_pa_locked(
+ 	pmap_t pmap,
+ 	addr64_t va)
+ {
+-	pmap_paddr_t    pa = 0;
++	uint64_t pa;
+ 
+ 	validate_pmap(pmap);
+ 
+@@ -6634,7 +6645,7 @@ pmap_find_pa_internal(
+ 		pmap_lock(pmap, PMAP_LOCK_SHARED);
+ 	}
+ 
+-	pa = pmap_vtophys(pmap, va);
++	pa = pmap_vtophys_wide(pmap, va);
+ 
+ 	if (pmap != kernel_pmap) {
+ 		pmap_unlock(pmap, PMAP_LOCK_SHARED);
+@@ -6643,6 +6654,12 @@ pmap_find_pa_internal(
+ 	return pa;
+ }
+ 
++MARK_AS_PMAP_TEXT pmap_paddr_t
++pmap_find_pa_internal(pmap_t pmap, addr64_t va)
++{
++	return pmap_pa_for_legacy_abi(pmap_find_pa_locked(pmap, va));
++}
++
+ static uint64_t
+ pmap_find_pa_hardware(pmap_t pmap, addr64_t va)
+ {
+@@ -6667,13 +6684,6 @@ pmap_find_pa_hardware(pmap_t pmap, addr64_t va)
+ 	return 0;
+ }
+ 
+-static pmap_paddr_t
+-pmap_pa_for_legacy_abi(uint64_t pa)
+-{
+-	pmap_paddr_t narrow_pa = (pmap_paddr_t)pa;
+-	return narrow_pa == pa ? narrow_pa : 0;
+-}
+-
+ pmap_paddr_t
+ pmap_find_pa_nofault(pmap_t pmap, addr64_t va)
+ {
+@@ -6693,10 +6703,10 @@ pmap_resolve_pa(pmap_t pmap, addr64_t va)
+ #if XNU_MONITOR
+ 		return pmap_find_pa_ppl(pmap, va);
+ #else
+-		return pmap_find_pa_internal(pmap, va);
++		return pmap_find_pa_locked(pmap, va);
+ #endif
+ 	} else {
+-		return pmap_vtophys(pmap, va);
++		return pmap_vtophys_wide(pmap, va);
+ 	}
+ }
+ 
+@@ -6772,15 +6782,35 @@ kvtophys_nofail(vm_offset_t va)
+ 	return pa;
+ }
+ 
+-pmap_paddr_t
+-pmap_vtophys(
+-	pmap_t pmap,
+-	addr64_t va)
++#if defined(__arm__) && defined(ARM_CORTEX_A53)
++static const uint64_t *
++pmap_lpae_direct_table(uint64_t pa, __unused void *context)
++{
++	// Page tables reside in the low direct map until it supports multiple banks.
++	if (pa < gPhysBase || pa >= avail_end) {
++		return NULL;
++	}
++	return (const uint64_t *)phystokv((pmap_paddr_t)pa);
++}
++#endif
++
++static uint64_t
++pmap_vtophys_wide(pmap_t pmap, addr64_t va)
+ {
+ 	if ((va < pmap->min) || (va >= pmap->max)) {
+ 		return 0;
+ 	}
+ 
++#if defined(__arm__) && defined(ARM_CORTEX_A53)
++	uint32_t ttbcr;
++	__asm__ volatile("mrc p15, 0, %0, c2, c0, 2" : "=r"(ttbcr));
++	if (ttbcr & ARM_LPAE_TTBCR_EAE) {
++		bool upper = pmap == kernel_pmap && (ttbcr & (ARM_LPAE_TTBCR_T1SZ_MASK | ARM_LPAE_TTBCR_TXSZ_MASK));
++		const uint64_t *root = __builtin_assume_aligned(pmap->tte, sizeof(uint64_t));
++		return arm_lpae_walk(root, (uint32_t)va, ttbcr, upper, pmap_lpae_direct_table, NULL);
++	}
++#endif
++
+ 	const pt_attr_t * const pt_attr = pmap_get_pt_attr(pmap);
+ 
+ #if (__ARM_VMSA__ == 7)
+@@ -6805,9 +6835,20 @@ pmap_vtophys(
+ 			    pmap, va, pte_p, (uint64_t) (*pte_p), atop(pa));
+ 		}
+ #endif /* DEVELOPMENT || DEBUG */
++#if defined(ARM_CORTEX_A53)
++	} else if (tte & ARM_TTE_TYPE_BLOCK) {
++#else
+ 	} else if ((tte & ARM_TTE_TYPE_MASK) == ARM_TTE_TYPE_BLOCK) {
++#endif
+ 		if ((tte & ARM_TTE_BLOCK_SUPER) == ARM_TTE_BLOCK_SUPER) {
++#if defined(ARM_CORTEX_A53)
++			// Short supersections encode PA[39:36] in bits[8:5] and PA[35:32] in bits[23:20].
++			return (uint64_t)((tte >> 5) & 0xf) << 36 |
++			       (uint64_t)((tte >> 20) & 0xf) << 32 |
++			       suptte_to_pa(tte) | (va & ARM_TT_L1_SUPER_OFFMASK);
++#else
+ 			pa = suptte_to_pa(tte) | (va & ARM_TT_L1_SUPER_OFFMASK);
++#endif
+ 		} else {
+ 			pa = sectte_to_pa(tte) | (va & ARM_TT_L1_BLOCK_OFFMASK);
+ 		}
+@@ -6850,6 +6891,12 @@ pmap_vtophys(
+ 	return pa;
+ }
+ 
++pmap_paddr_t
++pmap_vtophys(pmap_t pmap, addr64_t va)
++{
++	return pmap_pa_for_legacy_abi(pmap_vtophys_wide(pmap, va));
++}
++
+ /*
+  *	pmap_init_pte_page - Initialize a page table page.
+  */
+@@ -13348,6 +13395,18 @@ pmap_test_test_config(unsigned int flags)
+ }
+ #endif /* __arm64__ */
+ 
++#if defined(__arm__)
++static const uint64_t *
++pmap_test_lpae_table(uint64_t pa, void *context)
++{
++	const struct arm_lpae_bootstrap *map = context;
++	if (pa < map->table_phys || pa - map->table_phys >= map->used_tables * ARM_LPAE_PAGE_BYTES) {
++		return NULL;
++	}
++	return map->tables[(pa - map->table_phys) >> ARM_LPAE_PAGE_SHIFT];
++}
++#endif
++
+ kern_return_t
+ pmap_test(void)
+ {
+@@ -13392,8 +13451,20 @@ pmap_test(void)
+ 	    tables[2][510] == UINT64_C(0x0060000020000703) &&
+ 	    tables[2][511] == UINT64_C(0x0060000040000703) &&
+ 	    tables[1][1] == UINT64_C(0x0060000140000701);
++	const uint32_t split = 1 | (1 << ARM_LPAE_TTBCR_T1SZ_SHIFT);
++	const uint32_t gap = 2 | (2 << ARM_LPAE_TTBCR_T1SZ_SHIFT);
++	const uint32_t upper_only_size = 1 << ARM_LPAE_TTBCR_T1SZ_SHIFT;
++	bool walked = mapped &&
++	    arm_lpae_walk(&tables[0][2], 0x801fe004, split, true, pmap_test_lpae_table, &map) == 0x20000004 &&
++	    arm_lpae_walk(tables[0], 0x801ff008, 0, false, pmap_test_lpae_table, &map) == 0x40000008 &&
++	    arm_lpae_walk(tables[0], 0x802ac010, 0, false, pmap_test_lpae_table, &map) == UINT64_C(0x1400ac010) &&
++	    arm_lpae_walk(tables[1], 0xc02ac010, gap, true, pmap_test_lpae_table, &map) == UINT64_C(0x1400ac010) &&
++	    arm_lpae_walk(tables[1], 0x802ac010, gap, true, pmap_test_lpae_table, &map) == 0 &&
++	    arm_lpae_walk(tables[0], 0x801fc000, 0, false, pmap_test_lpae_table, &map) == 0 &&
++	    arm_lpae_walk(tables[0], 0x802ac010, upper_only_size, false, pmap_test_lpae_table, &map) == 0;
+ 	kfree_data(tables, table_count * sizeof(*tables));
+ 	T_ASSERT(contiguous, "Keep full physical addresses in adjacent LPAE mappings");
++	T_ASSERT(walked, "Resolve LPAE mappings using full and split roots");
+ #endif /* __arm64__ */
+ 	T_PASS("completed pmap_test successfully");
+ 	return KERN_SUCCESS;

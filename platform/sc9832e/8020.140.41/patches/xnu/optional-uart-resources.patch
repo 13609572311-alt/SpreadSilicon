@@ -1,0 +1,18 @@
+diff --git a/pexpert/arm/pe_serial.c b/pexpert/arm/pe_serial.c
+index d9bef60..48a8bad 100644
+--- a/pexpert/arm/pe_serial.c
++++ b/pexpert/arm/pe_serial.c
+@@ -796,10 +796,10 @@ serial_hibernation_cleanup(void)
+ int
+ serial_init(void)
+ {
+-	DTEntry         entryP = NULL;
+-	uint32_t        prop_size;
++	DTEntry         entryP __unused = NULL;
++	uint32_t        prop_size __unused;
+ 	vm_offset_t     soc_base;
+-	uintptr_t const *reg_prop;
++	uintptr_t const *reg_prop __unused;
+ 	uint32_t const  *prop_value __unused = NULL;
+ 	uint32_t        dccmode;
+ 

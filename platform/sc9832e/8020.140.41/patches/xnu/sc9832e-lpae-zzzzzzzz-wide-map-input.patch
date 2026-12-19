@@ -1,0 +1,441 @@
+diff --git a/osfmk/vm/pmap.h b/osfmk/vm/pmap.h
+--- a/osfmk/vm/pmap.h
++++ b/osfmk/vm/pmap.h
+@@ -259,6 +259,21 @@
+ 	boolean_t wired,
+ 	unsigned int options,
+ 	void *arg);
++
++#if defined(__arm__)
++extern kern_return_t pmap_enter_options_addr64(
++	pmap_t pmap,
++	vm_map_offset_t v,
++	uint64_t pa,
++	vm_prot_t prot,
++	vm_prot_t fault_type,
++	unsigned int flags,
++	boolean_t wired,
++	unsigned int options,
++	void *arg);
++#else
++#define pmap_enter_options_addr64 pmap_enter_options_addr
++#endif
+ 
+ extern void             pmap_remove_some_phys(
+ 	pmap_t          pmap,
+@@ -498,12 +513,10 @@
+ 	if (__page->vmp_reusable || __obj->all_reusable) {              \
+ 	        __extra_options |= PMAP_OPTIONS_REUSABLE;               \
+ 	}                                                               \
+-	result = pmap_enter_options_addr(__pmap,                        \
++	result = pmap_enter_options_addr64(__pmap,                        \
+ 	                            (virtual_address),                  \
+-	                            (((pmap_paddr_t)                    \
+-	                              VM_PAGE_GET_PHYS_PAGE(__page)     \
+-	                              << PAGE_SHIFT)                    \
+-	                             + fault_phys_offset),             \
++	                            (ptoa_64(VM_PAGE_GET_PHYS_PAGE(__page)) \
++	                             + (fault_phys_offset)),           \
+ 	                            (protection),                       \
+ 	                            (fault_type),                       \
+ 	                            (flags),                            \
+diff --git a/osfmk/arm/pmap.h b/osfmk/arm/pmap.h
+--- a/osfmk/arm/pmap.h
++++ b/osfmk/arm/pmap.h
+@@ -592,6 +592,12 @@
+ extern vm_map_address_t pmap_map_high_window_bd( vm_offset_t pa, vm_size_t len, vm_prot_t prot);
+ extern kern_return_t pmap_map_block(pmap_t pmap, addr64_t va, ppnum_t pa, uint32_t size, vm_prot_t prot, int attr, unsigned int flags);
+ extern kern_return_t pmap_map_block_addr(pmap_t pmap, addr64_t va, pmap_paddr_t pa, uint32_t size, vm_prot_t prot, int attr, unsigned int flags);
++#if defined(__arm__)
++extern kern_return_t pmap_arm32_mapping_range_supported(uint64_t pa, uint64_t length);
++extern kern_return_t pmap_map_block_addr64(pmap_t pmap, addr64_t va, uint64_t pa, uint32_t size, vm_prot_t prot, int attr, unsigned int flags);
++#else
++#define pmap_map_block_addr64 pmap_map_block_addr
++#endif
+ extern void pmap_map_globals(void);
+ 
+ #define PMAP_MAP_BD_DEVICE                    0x0
+diff --git a/osfmk/kern/zalloc.c b/osfmk/kern/zalloc.c
+--- a/osfmk/kern/zalloc.c
++++ b/osfmk/kern/zalloc.c
+@@ -5237,9 +5237,9 @@
+ 	 * we will always find a PA because pgz_init() pre-expanded the pmap.
+ 	 */
+ 	vm_offset_t  new_addr = pgz_addr(slot);
+-	pmap_paddr_t pa = kvtophys(trunc_page(addr));
+-
+-	kr = pmap_enter_options_addr(kernel_pmap, new_addr, pa,
++	ppnum_t page = pmap_find_phys(kernel_pmap, trunc_page(addr));
++
++	kr = pmap_enter_options(kernel_pmap, new_addr, page,
+ 	    VM_PROT_READ | VM_PROT_WRITE, VM_PROT_NONE, 0, TRUE,
+ 	    (flags & Z_NOWAIT) ? PMAP_OPTIONS_NOWAIT : 0, NULL);
+ 
+@@ -9658,11 +9658,11 @@
+ #else
+ 	for (vm_address_t addr = early_r.min_address;
+ 	    addr < early_r.max_address; addr += PAGE_SIZE) {
+-		pmap_paddr_t pa = kvtophys(trunc_page(addr));
++		ppnum_t page = pmap_find_phys(kernel_pmap, trunc_page(addr));
+ 		__assert_only kern_return_t kr;
+ 
+-		kr = pmap_enter_options_addr(kernel_pmap, addr + reloc_delta,
+-		    pa, VM_PROT_READ | VM_PROT_WRITE, VM_PROT_NONE, 0, TRUE,
++		kr = pmap_enter_options(kernel_pmap, addr + reloc_delta,
++		    page, VM_PROT_READ | VM_PROT_WRITE, VM_PROT_NONE, 0, TRUE,
+ 		    0, NULL);
+ 		assert(kr == KERN_SUCCESS);
+ 	}
+diff --git a/osfmk/vm/vm_fault.c b/osfmk/vm/vm_fault.c
+--- a/osfmk/vm/vm_fault.c
++++ b/osfmk/vm/vm_fault.c
+@@ -3400,7 +3400,7 @@
+ #endif /* !PMAP_CS */
+ 	kern_return_t kr;
+ 	if (fault_page_size != PAGE_SIZE) {
+-		DEBUG4K_FAULT("pmap %p va 0x%llx pa 0x%llx (0x%llx+0x%llx) prot 0x%x fault_type 0x%x\n", pmap, (uint64_t)vaddr, (uint64_t)((((pmap_paddr_t)VM_PAGE_GET_PHYS_PAGE(m)) << PAGE_SHIFT) + fault_phys_offset), (uint64_t)(((pmap_paddr_t)VM_PAGE_GET_PHYS_PAGE(m)) << PAGE_SHIFT), (uint64_t)fault_phys_offset, *prot, fault_type);
++		DEBUG4K_FAULT("pmap %p va 0x%llx pa 0x%llx (0x%llx+0x%llx) prot 0x%x fault_type 0x%x\n", pmap, (uint64_t)vaddr, ptoa_64(VM_PAGE_GET_PHYS_PAGE(m)) + fault_phys_offset, ptoa_64(VM_PAGE_GET_PHYS_PAGE(m)), (uint64_t)fault_phys_offset, *prot, fault_type);
+ 		assertf((!(fault_phys_offset & FOURK_PAGE_MASK) &&
+ 		    fault_phys_offset < PAGE_SIZE),
+ 		    "0x%llx\n", (uint64_t)fault_phys_offset);
+@@ -4780,7 +4780,7 @@
+ 				}
+ 
+ 				if (fault_page_size < PAGE_SIZE) {
+-					DEBUG4K_FAULT("map %p original %p pmap %p va 0x%llx caller pmap %p va 0x%llx pa 0x%llx (0x%llx+0x%llx) prot 0x%x caller_prot 0x%x\n", map, original_map, pmap, (uint64_t)vaddr, caller_pmap, (uint64_t)caller_pmap_addr, (uint64_t)((((pmap_paddr_t)VM_PAGE_GET_PHYS_PAGE(m)) << PAGE_SHIFT) + fault_phys_offset), (uint64_t)(((pmap_paddr_t)VM_PAGE_GET_PHYS_PAGE(m)) << PAGE_SHIFT), (uint64_t)fault_phys_offset, prot, caller_prot);
++					DEBUG4K_FAULT("map %p original %p pmap %p va 0x%llx caller pmap %p va 0x%llx pa 0x%llx (0x%llx+0x%llx) prot 0x%x caller_prot 0x%x\n", map, original_map, pmap, (uint64_t)vaddr, caller_pmap, (uint64_t)caller_pmap_addr, ptoa_64(VM_PAGE_GET_PHYS_PAGE(m)) + fault_phys_offset, ptoa_64(VM_PAGE_GET_PHYS_PAGE(m)), (uint64_t)fault_phys_offset, prot, caller_prot);
+ 					assertf((!(fault_phys_offset & FOURK_PAGE_MASK) &&
+ 					    fault_phys_offset < PAGE_SIZE),
+ 					    "0x%llx\n", (uint64_t)fault_phys_offset);
+@@ -6003,7 +6003,7 @@
+ 		 * across the page, it will remove it from the queues.
+ 		 */
+ 		if (fault_page_size < PAGE_SIZE) {
+-			DEBUG4K_FAULT("map %p original %p pmap %p va 0x%llx pa 0x%llx(0x%llx+0x%llx) prot 0x%x caller_prot 0x%x\n", map, original_map, pmap, (uint64_t)vaddr, (uint64_t)((((pmap_paddr_t)VM_PAGE_GET_PHYS_PAGE(m)) << PAGE_SHIFT) + fault_phys_offset), (uint64_t)(((pmap_paddr_t)VM_PAGE_GET_PHYS_PAGE(m)) << PAGE_SHIFT), (uint64_t)fault_phys_offset, prot, caller_prot);
++			DEBUG4K_FAULT("map %p original %p pmap %p va 0x%llx pa 0x%llx(0x%llx+0x%llx) prot 0x%x caller_prot 0x%x\n", map, original_map, pmap, (uint64_t)vaddr, ptoa_64(VM_PAGE_GET_PHYS_PAGE(m)) + fault_phys_offset, ptoa_64(VM_PAGE_GET_PHYS_PAGE(m)), (uint64_t)fault_phys_offset, prot, caller_prot);
+ 			assertf((!(fault_phys_offset & FOURK_PAGE_MASK) &&
+ 			    fault_phys_offset < PAGE_SIZE),
+ 			    "0x%llx\n", (uint64_t)fault_phys_offset);
+@@ -6146,12 +6146,7 @@
+ 
+ 			if (superpage && physpage_p) {
+ 				/* for vm_map_wire_and_extract() */
+-				*physpage_p = (ppnum_t)
+-				    ((((vm_map_offset_t)
+-				    object->vo_shadow_offset)
+-				    + VME_OFFSET(entry)
+-				    + (laddr - entry->vme_start))
+-				    >> PAGE_SHIFT);
++				*physpage_p = (ppnum_t)atop_64(object->vo_shadow_offset + VME_OFFSET(entry) + (laddr - entry->vme_start));
+ 			}
+ 
+ 			if (caller_pmap) {
+@@ -6159,10 +6154,9 @@
+ 				 * Set up a block mapped area
+ 				 */
+ 				assert((uint32_t)((ldelta + hdelta) >> fault_page_shift) == ((ldelta + hdelta) >> fault_page_shift));
+-				kr = pmap_map_block_addr(caller_pmap,
++				kr = pmap_map_block_addr64(caller_pmap,
+ 				    (addr64_t)(caller_pmap_addr - ldelta),
+-				    (pmap_paddr_t)(((vm_map_offset_t) (object->vo_shadow_offset)) +
+-				    VME_OFFSET(entry) + (laddr - entry->vme_start) - ldelta),
++				    object->vo_shadow_offset + VME_OFFSET(entry) + (laddr - entry->vme_start) - ldelta,
+ 				    (uint32_t)((ldelta + hdelta) >> fault_page_shift), prot,
+ 				    (VM_WIMG_MASK & (int)object->wimg_bits) | superpage, 0);
+ 
+@@ -6174,10 +6168,9 @@
+ 				 * Set up a block mapped area
+ 				 */
+ 				assert((uint32_t)((ldelta + hdelta) >> fault_page_shift) == ((ldelta + hdelta) >> fault_page_shift));
+-				kr = pmap_map_block_addr(real_map->pmap,
++				kr = pmap_map_block_addr64(real_map->pmap,
+ 				    (addr64_t)(vaddr - ldelta),
+-				    (pmap_paddr_t)(((vm_map_offset_t)(object->vo_shadow_offset)) +
+-				    VME_OFFSET(entry) + (laddr - entry->vme_start) - ldelta),
++				    object->vo_shadow_offset + VME_OFFSET(entry) + (laddr - entry->vme_start) - ldelta,
+ 				    (uint32_t)((ldelta + hdelta) >> fault_page_shift), prot,
+ 				    (VM_WIMG_MASK & (int)object->wimg_bits) | superpage, 0);
+ 
+diff --git a/osfmk/arm/pmap.c b/osfmk/arm/pmap.c
+--- a/osfmk/arm/pmap.c
++++ b/osfmk/arm/pmap.c
+@@ -848,7 +848,7 @@
+ pmap_enter_addr(
+ 	pmap_t pmap,
+ 	vm_map_address_t v,
+-	pmap_paddr_t pa,
++	uint64_t pa,
+ 	vm_prot_t prot,
+ 	vm_prot_t fault_type,
+ 	unsigned int flags,
+@@ -5774,6 +5774,24 @@
+ 	PMAP_TRACE(2, PMAP_CODE(PMAP__PROTECT) | DBG_FUNC_END);
+ }
+ 
++#if defined(__arm__)
++kern_return_t
++pmap_arm32_mapping_range_supported(uint64_t pa, uint64_t length)
++{
++#if defined(ARM_CORTEX_A53)
++	// Ordinary pmap operations still use short descriptors.
++	if (arm_lpae_ttbcr() & ARM_LPAE_TTBCR_EAE) {
++		return KERN_NOT_SUPPORTED;
++	}
++#endif
++	const uint64_t limit = UINT64_C(1) << 32;
++	if (pa >= limit || length > limit - pa) {
++		return KERN_INVALID_ADDRESS;
++	}
++	return KERN_SUCCESS;
++}
++#endif
++
+ /**
+  * Inserts an arbitrary number of physical pages ("block") in a pmap.
+  *
+@@ -5784,7 +5802,7 @@
+  * @param prot mapping protection attributes.
+  * @param attr flags to pass to pmap_enter().
+  *
+- * @return KERN_SUCCESS.
++ * @return KERN_SUCCESS or a physical-range error before any mappings are installed.
+  */
+ kern_return_t
+ pmap_map_block(
+@@ -5796,7 +5814,7 @@
+ 	int attr,
+ 	unsigned int flags)
+ {
+-	return pmap_map_block_addr(pmap, va, ((pmap_paddr_t)pa) << PAGE_SHIFT, size, prot, attr, flags);
++	return pmap_map_block_addr64(pmap, va, ptoa_64(pa), size, prot, attr, flags);
+ }
+ 
+ /**
+@@ -5812,13 +5830,13 @@
+  * @param prot mapping protection attributes.
+  * @param attr flags to pass to pmap_enter().
+  *
+- * @return KERN_SUCCESS.
++ * @return KERN_SUCCESS or a physical-range error before any mappings are installed.
+  */
+ kern_return_t
+-pmap_map_block_addr(
++pmap_map_block_addr64(
+ 	pmap_t pmap,
+ 	addr64_t va,
+-	pmap_paddr_t pa,
++	uint64_t pa,
+ 	uint32_t size,
+ 	vm_prot_t prot,
+ 	int attr,
+@@ -5831,8 +5849,16 @@
+ 	const uint64_t pmap_page_size = PAGE_SIZE;
+ #endif
+ 
++#if defined(__arm__)
++	if (size != 0) {
++		kern_return_t kr = pmap_arm32_mapping_range_supported(pa, (uint64_t)size * pmap_page_size);
++		if (kr != KERN_SUCCESS) {
++			return kr;
++		}
++	}
++#endif
+ 	for (ppnum_t page = 0; page < size; page++) {
+-		if (pmap_enter_addr(pmap, va, pa, prot, VM_PROT_NONE, attr, TRUE) != KERN_SUCCESS) {
++		if (pmap_enter_options_addr64(pmap, va, pa, prot, VM_PROT_NONE, attr, TRUE, 0, NULL) != KERN_SUCCESS) {
+ 			panic("%s: failed pmap_enter_addr, "
+ 			    "pmap=%p, va=%#llx, pa=%llu, size=%u, prot=%#x, flags=%#x",
+ 			    __FUNCTION__,
+@@ -5846,17 +5872,26 @@
+ 	return KERN_SUCCESS;
+ }
+ 
++#if defined(__arm__)
++kern_return_t
++pmap_map_block_addr(pmap_t pmap, addr64_t va, pmap_paddr_t pa, uint32_t size,
++    vm_prot_t prot, int attr, unsigned int flags)
++{
++	return pmap_map_block_addr64(pmap, va, pa, size, prot, attr, flags);
++}
++#endif
++
+ kern_return_t
+ pmap_enter_addr(
+ 	pmap_t pmap,
+ 	vm_map_address_t v,
+-	pmap_paddr_t pa,
++	uint64_t pa,
+ 	vm_prot_t prot,
+ 	vm_prot_t fault_type,
+ 	unsigned int flags,
+ 	boolean_t wired)
+ {
+-	return pmap_enter_options_addr(pmap, v, pa, prot, fault_type, flags, wired, 0, NULL);
++	return pmap_enter_options_addr64(pmap, v, pa, prot, fault_type, flags, wired, 0, NULL);
+ }
+ 
+ /*
+@@ -5882,7 +5917,7 @@
+ 	unsigned int flags,
+ 	boolean_t wired)
+ {
+-	return pmap_enter_addr(pmap, v, ((pmap_paddr_t)pn) << PAGE_SHIFT, prot, fault_type, flags, wired);
++	return pmap_enter_addr(pmap, v, ptoa_64(pn), prot, fault_type, flags, wired);
+ }
+ 
+ /*
+@@ -6626,10 +6661,10 @@
+ }
+ 
+ kern_return_t
+-pmap_enter_options_addr(
++pmap_enter_options_addr64(
+ 	pmap_t pmap,
+ 	vm_map_address_t v,
+-	pmap_paddr_t pa,
++	uint64_t pa,
+ 	vm_prot_t prot,
+ 	vm_prot_t fault_type,
+ 	unsigned int flags,
+@@ -6637,7 +6672,14 @@
+ 	unsigned int options,
+ 	__unused void   *arg)
+ {
+-	kern_return_t kr = KERN_FAILURE;
++#if defined(__arm__)
++	kern_return_t kr = pmap_arm32_mapping_range_supported(pa, 1);
++	if (kr != KERN_SUCCESS) {
++		return kr;
++	}
++#else
++	kern_return_t kr;
++#endif
+ 
+ 
+ 	PMAP_TRACE(2, PMAP_CODE(PMAP__ENTER) | DBG_FUNC_START,
+@@ -6658,13 +6700,23 @@
+ 
+ 	pmap_ledger_check_balance(pmap);
+ #else
+-	kr = pmap_enter_options_internal(pmap, v, pa, prot, fault_type, flags, wired, options);
++	kr = pmap_enter_options_internal(pmap, v, (pmap_paddr_t)pa, prot, fault_type, flags, wired, options);
+ #endif
+ 
+ 	PMAP_TRACE(2, PMAP_CODE(PMAP__ENTER) | DBG_FUNC_END, kr);
+ 
+ 	return kr;
+ }
++
++#if defined(__arm__)
++kern_return_t
++pmap_enter_options_addr(pmap_t pmap, vm_map_address_t v, pmap_paddr_t pa,
++    vm_prot_t prot, vm_prot_t fault_type, unsigned int flags, boolean_t wired,
++    unsigned int options, void *arg)
++{
++	return pmap_enter_options_addr64(pmap, v, pa, prot, fault_type, flags, wired, options, arg);
++}
++#endif
+ 
+ kern_return_t
+ pmap_enter_options(
+@@ -6678,7 +6730,7 @@
+ 	unsigned int options,
+ 	__unused void   *arg)
+ {
+-	return pmap_enter_options_addr(pmap, v, ((pmap_paddr_t)pn) << PAGE_SHIFT, prot, fault_type, flags, wired, options, arg);
++	return pmap_enter_options_addr64(pmap, v, ptoa_64(pn), prot, fault_type, flags, wired, options, arg);
+ }
+ 
+ /*
+@@ -13898,6 +13950,19 @@
+ 	    !arm_lpae_page_index(available, available_count, ARM_LPAE_PAGE_SHIFT, 0x81001000, &page_index) &&
+ 	    !arm_lpae_page_address(available, available_count, ARM_LPAE_PAGE_SHIFT, 65, &page_address);
+ 	T_ASSERT(dense, "Index discontiguous low and high physical pages without counting holes");
++
++#if defined(ARM_CORTEX_A53)
++	if (!(arm_lpae_ttbcr() & ARM_LPAE_TTBCR_EAE)) {
++		T_ASSERT(pmap_arm32_mapping_range_supported(0xfffff000, PAGE_SIZE) == KERN_SUCCESS &&
++		    pmap_arm32_mapping_range_supported(0xfffff000, 2 * PAGE_SIZE) == KERN_INVALID_ADDRESS,
++		    "Validate the whole physical extent before creating short-descriptor mappings");
++		T_ASSERT(pmap_enter(kernel_pmap, 0, (ppnum_t)atop_64(UINT64_C(0x100000000)),
++		    VM_PROT_READ, VM_PROT_NONE, 0, FALSE) == KERN_INVALID_ADDRESS &&
++		    pmap_map_block(kernel_pmap, 0, 0xfffff000 >> PAGE_SHIFT, 2,
++		    VM_PROT_READ, 0, 0) == KERN_INVALID_ADDRESS,
++		    "Reject high page numbers and crossing blocks before changing any mappings");
++	}
++#endif
+ 	struct arm_lpae_phys_range trimmed[] = {
+ 		{ 0x81001000, 0xb000 },
+ 		{ UINT64_C(0x100000000), 0x8000 },
+diff --git a/osfmk/i386/pmap.h b/osfmk/i386/pmap.h
+--- a/osfmk/i386/pmap.h
++++ b/osfmk/i386/pmap.h
+@@ -747,6 +747,7 @@
+  */
+ extern  unsigned        pmap_get_cache_attributes(ppnum_t, boolean_t is_ept);
+ 
++#define pmap_map_block_addr64 pmap_map_block_addr
+ extern kern_return_t    pmap_map_block_addr(
+ 	pmap_t pmap,
+ 	addr64_t va,
+diff --git a/osfmk/device/iokit_rpc.c b/osfmk/device/iokit_rpc.c
+--- a/osfmk/device/iokit_rpc.c
++++ b/osfmk/device/iokit_rpc.c
+@@ -459,6 +459,18 @@
+ 	unsigned int flags;
+ 	ppnum_t      pagenum;
+ 	pmap_t       pmap = map->pmap;
++#if defined(__arm__)
++	uint64_t span;
++	if (round_page_overflow((uint64_t)length, &span)) {
++		return KERN_INVALID_ADDRESS;
++	}
++	kern_return_t kr = pmap_arm32_mapping_range_supported(trunc_page_64(pa), span);
++	if (kr != KERN_SUCCESS) {
++		return kr;
++	}
++#else
++	uint64_t span = round_page_64(length);
++#endif
+ 
+ 	prot = (options & kIOMapReadOnly)
+ 	    ? VM_PROT_READ : (VM_PROT_READ | VM_PROT_WRITE);
+@@ -506,7 +518,7 @@
+ 
+ 
+ 	// Set up a block mapped area
+-	return pmap_map_block(pmap, va, pagenum, (uint32_t) atop_64(round_page_64(length)), prot, 0, 0);
++	return pmap_map_block(pmap, va, pagenum, (uint32_t)atop_64(span), prot, 0, 0);
+ }
+ 
+ kern_return_t
+@@ -529,6 +541,7 @@
+ 	pmap_t         pmap = map->pmap;
+ 	pmap_flush_context  pmap_flush_context_storage;
+ 	boolean_t           delayed_pmap_flush = FALSE;
++	kern_return_t       kr = KERN_SUCCESS;
+ 
+ 	prot = (options & kIOMapReadOnly)
+ 	    ? VM_PROT_READ : (VM_PROT_READ | VM_PROT_WRITE);
+@@ -575,8 +588,11 @@
+ 	for (off = 0; off < length; off += page_size) {
+ 		ppnum_t ppnum = pmap_find_phys(pmap, va + off);
+ 		if (ppnum) {
+-			pmap_enter_options(pmap, va + off, ppnum, prot, VM_PROT_NONE, flags, TRUE,
++			kr = pmap_enter_options(pmap, va + off, ppnum, prot, VM_PROT_NONE, flags, TRUE,
+ 			    PMAP_OPTIONS_NOFLUSH, (void *)&pmap_flush_context_storage);
++			if (kr != KERN_SUCCESS) {
++				break;
++			}
+ 			delayed_pmap_flush = TRUE;
+ 		}
+ 	}
+@@ -584,7 +600,7 @@
+ 		pmap_flush(&pmap_flush_context_storage);
+ 	}
+ 
+-	return KERN_SUCCESS;
++	return kr;
+ }
+ 
+ ppnum_t

@@ -1,0 +1,615 @@
+diff --git a/config/MASTER.arm.sc9832e b/config/MASTER.arm.sc9832e
+new file mode 100644
+index 0000000..79b3411
+--- /dev/null
++++ b/config/MASTER.arm.sc9832e
+@@ -0,0 +1,94 @@
++#
++# Mach Operating System
++# Copyright (c) 1986 Carnegie-Mellon University
++# Copyright 2001-2018 Apple Inc.
++#
++# All rights reserved.  The CMU software License Agreement
++# specifies the terms and conditions for use and redistribution.
++#
++######################################################################
++#
++#  Master Apple configuration file (see the master machine independent
++#  configuration file for a description of the file format).
++#
++######################################################################
++#
++#  Standard Apple OS Configurations:
++#  -------- ----- -- ---------------
++#
++#  KERNEL_BASE =    [ arm xsmall msgb_small config_embedded config_enforce_signed_code config_darkboot ]
++#  KERNEL_RELEASE = [ KERNEL_BASE ]
++#  KERNEL_DEV =     [ KERNEL_BASE development mach_assert config_xnupost proc_ref_debug ]
++#  KERNEL_DEBUG =   [ KERNEL_BASE debug mach_assert config_xnupost config_waitq_stats config_workloop_debug ]
++#  BSD_BASE =       [ mach_bsd config_workqueue psynch config_proc_uuid_policy config_imageboot config_imageboot_img4 ]
++#  BSD_RELEASE =    [ BSD_BASE no_printf_str no_kprintf_str secure_kernel ]
++#  BSD_DEV =        [ BSD_BASE config_imgsrc_access config_coredump pgo config_vnguard ]
++#  BSD_DEBUG =      [ BSD_BASE config_imgsrc_access config_coredump pgo config_vnguard ]
++#  FILESYS_BASE =   [ devfs fifo fs_compression config_mnt_rootsnap config_protect config_fse routefs namedstreams bindfs]
++#  FILESYS_RELEASE= [ FILESYS_BASE ]
++#  FILESYS_DEV =    [ FILESYS_BASE config_union_mounts fdesc ]
++#  FILESYS_DEBUG =  [ FILESYS_BASE config_union_mounts fdesc ]
++#  NFS_DEV =        [ nfsclient nfsserver config_nfs_gss ]
++#  NFS_RELEASE =    [ nfsclient ]
++#  NFS_DEBUG =      [ nfsclient config_nfs_gss ]
++#  SKYWALK_BASE =   [ skywalk config_nexus_user_pipe config_nexus_kernel_pipe config_nexus_monitor config_nexus_flowswitch config_nexus_netif ]
++#  SKYWALK_RELEASE = [ SKYWALK_BASE ]
++#  SKYWALK_DEV =    [ SKYWALK_BASE ]
++#  SKYWALK_DEBUG =  [ SKYWALK_BASE ]
++#  NETWORKING =     [ inet bpfilter if_bridge traffic_mgt dummynet ah_all_crypto if_fake ]
++#  NETWORKING_RELEASE = [ NETWORKING ]
++#  NETWORKING_DEV = [ NETWORKING_RELEASE if_headless sixlowpan ]
++#  NETWORKING_DEBUG = [ NETWORKING_DEV ]
++#  VPN =            [ ipsec flow_divert necp content_filter ]
++#  PF_RELEASE =     [ pf ]
++#  PF_DEV =         [ PF_RELEASE pflog ]
++#  PF_DEBUG =       [ PF_DEV ]
++#  MULTIPATH =      [ multipath mptcp ]
++#  IOKIT_BASE =     [ iokit iokitcpp no_kernel_hid config_sleep ]
++#  IOKIT_RELEASE =  [ IOKIT_BASE ]
++#  IOKIT_DEV =      [ IOKIT_BASE iokitstats iotracking ]
++#  IOKIT_DEBUG =    [ IOKIT_BASE iokitstats iotracking ]
++#  LIBKERN_BASE =   [ libkerncpp config_blocks config_kec_fips zlibc crypto_sha2 config_img4 ]
++#  LIBKERN_RELEASE =[ LIBKERN_BASE ]
++#  LIBKERN_DEV =    [ LIBKERN_BASE iotracking ]
++#  LIBKERN_DEBUG =  [ LIBKERN_BASE iotracking ]
++#  PERF_DBG_BASE =  [ mach_kdp config_serial_kdp ]
++#  PERF_DBG_RELEASE=[ PERF_DBG_BASE ist_kdebug ]
++#  PERF_DBG_DEV =   [ PERF_DBG_BASE config_dtrace zleaks kdp_interactive_debugging interrupt_masked_debug ]
++#  PERF_DBG_DEBUG = [ PERF_DBG_BASE config_dtrace zleaks kdp_interactive_debugging interrupt_masked_debug ]
++#  MACH_BASE =      [ mach slidable vc_progress_white mdebug ipc_debug importance_inheritance config_atm config_coalitions config_library_validation config_iosched config_telemetry config_sysdiagnose config_quiesce_counter phys_write_acct config_io_compression_stats ]
++#  MACH_RELEASE =   [ MACH_BASE config_skip_precise_user_kernel_time debugger_for_zone_info ]
++#  MACH_DEV =       [ MACH_BASE task_zone_info config_io_accounting importance_trace config_ledger_interval_max config_service_port_info ]
++#  MACH_DEBUG =     [ MACH_BASE task_zone_info config_io_accounting importance_trace config_ledger_interval_max importance_debug config_service_port_info ]
++#  SCHED_BASE =     [ config_sched_traditional config_sched_multiq config_clutch config_taskwatch ]
++#  SCHED_RELEASE =  [ SCHED_BASE ]
++#  SCHED_DEV =      [ SCHED_BASE ]
++#  SCHED_DEBUG =    [ SCHED_BASE config_sched_grrr config_sched_proto ]
++#  VM_BASE =        [ vm_pressure_events jetsam memorystatus config_code_decryption config_cs_validation_bitmap ]
++#  VM_RELEASE =     [ VM_BASE ]
++#  VM_DEV =         [ VM_BASE dynamic_codesigning pgzalloc ]
++#  VM_DEBUG =       [ VM_BASE dynamic_codesigning pgzalloc ]
++#  SECURITY_BASE =    [ config_macf config_secure_bsd_root ]
++#  SECURITY_RELEASE = [ SECURITY_BASE ]
++#  SECURITY_DEV =     [ SECURITY_BASE config_setuid config_kas_info ]
++#  SECURITY_DEBUG =   [ SECURITY_BASE config_setuid config_kas_info ]
++#  BASE =           [ MULTIPATH VPN ]
++#  RELEASE =        [ BASE KERNEL_RELEASE BSD_RELEASE FILESYS_RELEASE NFS_RELEASE SKYWALK_RELEASE NETWORKING_RELEASE PF_RELEASE IOKIT_RELEASE LIBKERN_RELEASE PERF_DBG_RELEASE MACH_RELEASE SCHED_RELEASE VM_RELEASE SECURITY_RELEASE ]
++#  DEVELOPMENT =    [ BASE KERNEL_DEV     BSD_DEV     FILESYS_DEV     NFS_DEV     SKYWALK_DEV     NETWORKING_DEV     PF_DEV     IOKIT_DEV     LIBKERN_DEV     PERF_DBG_DEV     MACH_DEV     SCHED_DEV     VM_DEV     SECURITY_DEV     ]
++#  DEBUG =          [ BASE KERNEL_DEBUG   BSD_DEBUG   FILESYS_DEBUG   NFS_DEBUG   SKYWALK_DEBUG   NETWORKING_DEBUG   PF_DEBUG   IOKIT_DEBUG   LIBKERN_DEBUG   PERF_DBG_DEBUG   MACH_DEBUG   SCHED_DEBUG   VM_DEBUG   SECURITY_DEBUG   ]
++#
++######################################################################
++#
++machine		"arm"						# <arm>
++
++makeoptions	OSFMK_MACHINE = "arm"				# <mach>
++
++options		COUNT_SYSCALLS		# count bsd system calls 	# <countcalls>
++
++options		SLIDABLE=1	# Use PIE-assembly in *.s	# <slidable>
++options     TRASH_VFP_ON_SAVE   # <debug,trash_vfp>
++
++
++options   CONFIG_FREEZE_SUSPENDED_MIN=4		# <xsmall>
++
++options	  CONFIG_MACH_APPROXIMATE_TIME
+diff --git a/makedefs/MakeInc.def b/makedefs/MakeInc.def
+index 5f16e91..7a004bc 100644
+--- a/makedefs/MakeInc.def
++++ b/makedefs/MakeInc.def
+@@ -31,7 +31,7 @@ else ifneq ($(findstring _host,$(RC_ProjectName)),)
+ SUPPORTED_ARM_MACHINE_CONFIGS = NONE
+ SUPPORTED_ARM64_MACHINE_CONFIGS = NONE
+ else
+-SUPPORTED_ARM_MACHINE_CONFIGS = NONE
++SUPPORTED_ARM_MACHINE_CONFIGS = SC9832E
+ SUPPORTED_ARM64_MACHINE_CONFIGS = BCM2837 T6000 T8101 VMAPPLE
+ 
+ endif
+@@ -62,6 +62,7 @@ COMPONENT_IMPORT_LIST = $(filter-out $(COMPONENT),$(COMPONENT_LIST))
+ MACHINE_FLAGS_ARM64_T8101 = -DARM64_BOARD_CONFIG_T8101_T8103			-mcpu=apple-a14
+ MACHINE_FLAGS_ARM64_T6000 = -DARM64_BOARD_CONFIG_T6000 			-mcpu=apple-a14
+ MACHINE_FLAGS_ARM64_VMAPPLE = -DARM64_BOARD_CONFIG_VMAPPLE              -march=armv8.5a
++MACHINE_FLAGS_ARM_SC9832E = -DARM_BOARD_CONFIG_SC9832E
+ MACHINE_FLAGS_ARM64_BCM2837 = -DARM64_BOARD_CONFIG_BCM2837
+ 
+ 
+diff --git a/osfmk/arm/caches_asm.s b/osfmk/arm/caches_asm.s
+index d30f034..5a64bc8 100644
+--- a/osfmk/arm/caches_asm.s
++++ b/osfmk/arm/caches_asm.s
+@@ -30,7 +30,9 @@
+ #include <arm/proc_reg.h>
+ #include <arm/pmap.h>
+ #include <sys/errno.h>
+-#include "assym.s"
++#if defined(ARM_CORTEX_A53)
++#include <arm/sc9832e_cache.h>
++#endif
+ 
+ 
+ /*
+@@ -42,11 +44,24 @@
+ 	.align 2
+ 	.globl EXT(invalidate_mmu_cache)
+ LEXT(invalidate_mmu_cache)
++#if defined(ARM_CORTEX_A53)
++	push {r4, lr}
++	mrs r4, cpsr
++	cpsid if
++	sc9832e_cache_all c14, r0, r1, r2, r3, r12
++	mov r0, #0
++	mcr p15, 0, r0, c7, c1, 0
++	dsb sy
++	isb
++	msr cpsr_c, r4
++	pop {r4, pc}
++#else
+ 	mov		r0, #0
+ 	dsb
+ 	mcr		p15, 0, r0, c7, c7, 0				// Invalidate caches
+ 	dsb
+ 	isb
++#endif
+ 	bx		lr
+ 
+ /*
+@@ -58,10 +73,19 @@ LEXT(invalidate_mmu_cache)
+ 	.align 2
+ 	.globl EXT(invalidate_mmu_dcache)
+ LEXT(invalidate_mmu_dcache)
++#if defined(ARM_CORTEX_A53)
++	push {r4, lr}
++	mrs r4, cpsr
++	cpsid if
++	sc9832e_cache_all c14, r0, r1, r2, r3, r12
++	msr cpsr_c, r4
++	pop {r4, pc}
++#else
+ 	mov		r0, #0
+ 	dsb
+ 	mcr		p15, 0, r0, c7, c6, 0				// Invalidate dcache
+ 	dsb
++#endif
+ 	bx		lr
+ 
+ /*
+@@ -100,7 +124,11 @@ LEXT(InvalidatePoU_Icache)
+ LEXT(invalidate_mmu_icache)
+ 	mov     r0, #0
+ 	dsb
++#if defined(ARM_CORTEX_A53)
++	mcr     p15, 0, r0, c7, c1, 0				// ICIALLUIS
++#else
+ 	mcr     p15, 0, r0, c7, c5, 0				// Invalidate icache
++#endif
+ 	dsb
+ 	isb
+ 	bx		lr
+@@ -117,16 +145,21 @@ LEXT(InvalidatePoU_IcacheRegion)
+ 	push		{r7,lr}
+ 	mov		r7, sp
+ 	bl		EXT(CleanPoU_DcacheRegion)
++#if defined(ARM_CORTEX_A53)
++	// VIPT L1 I-cache sets index above the 4 KB page offset, so flush all aliases.
++	bl		EXT(InvalidatePoU_Icache)
++#else
+ 	and		r2, r0, #((1<<MMU_I_CLINE)-1)
+ 	bic		r0, r0, #((1<<MMU_I_CLINE)-1)			// Cached aligned 
+ 	add		r1, r1, r2
+ 	sub		r1, r1, #1
+ 	mov		r1, r1, LSR #MMU_I_CLINE			// Set cache line counter
+ fmir_loop:
+ 	mcr		p15, 0, r0, c7, c5, 1				// Invalidate icache line
+ 	add		r0, r0, #1<<MMU_I_CLINE				// Get next cache aligned addr
+ 	subs	r1, r1, #1							// Decrementer cache line counter
+ 	bpl		fmir_loop							// Loop in counter not null
+ 	dsb
+ 	isb
++#endif
+ 	pop		{r7,pc}
+@@ -142,6 +175,14 @@ fmir_loop:
+ 	.globl EXT(clean_mmu_dcache)
+ LEXT(CleanPoC_Dcache)
+ LEXT(clean_mmu_dcache)
++#if defined(ARM_CORTEX_A53)
++	push {r4, lr}
++	mrs r4, cpsr
++	cpsid if
++	sc9832e_cache_all c10, r0, r1, r2, r3, r12
++	msr cpsr_c, r4
++	pop {r4, pc}
++#else
+ #if	!defined(__ARM_L1_WT_CACHE__)
+ 	mov		r0, #0
+ 	dsb
+@@ -169,6 +210,7 @@ clean_l2dcacheline:
+ 	bcc		clean_l2dcacheway					 // loop
+ #endif
+ 	dsb
++#endif
+ 	bx		lr
+ 		
+ /*
+@@ -180,6 +222,14 @@ clean_l2dcacheline:
+ 	.align 2
+ 	.globl EXT(CleanPoU_Dcache)
+ LEXT(CleanPoU_Dcache)
++#if defined(ARM_CORTEX_A53)
++	push {r4, lr}
++	mrs r4, cpsr
++	cpsid if
++	sc9832e_cache_all c10, r0, r1, r2, r3, r12
++	msr cpsr_c, r4
++	pop {r4, pc}
++#else
+ #if	!defined(__ARM_PoU_WT_CACHE__)
+ 	mov		r0, #0
+ 	dsb
+@@ -194,6 +244,7 @@ clean_dcacheline_idle:
+ 	bcc		clean_dcacheway_idle				 // loop
+ #endif
+ 	dsb
++#endif
+ 	bx		lr
+ 
+ /*
+@@ -257,6 +308,14 @@ ccdr_loop:
+ 	.align 2
+ 	.globl EXT(FlushPoC_Dcache)
+ LEXT(FlushPoC_Dcache)
++#if defined(ARM_CORTEX_A53)
++	push {r4, lr}
++	mrs r4, cpsr
++	cpsid if
++	sc9832e_cache_all c14, r0, r1, r2, r3, r12
++	msr cpsr_c, r4
++	pop {r4, pc}
++#else
+ 	mov		r0, #0
+ 	dsb
+ cleanflush_dcacheway:
+@@ -282,6 +341,7 @@ cleanflush_l2dcacheline:
+ 	bcc		cleanflush_l2dcacheway				 // loop
+ #endif
+ 	dsb
++#endif
+ 	bx		lr
+ 
+ /*
+@@ -293,6 +353,14 @@ cleanflush_l2dcacheline:
+ 	.align 2
+ 	.globl EXT(FlushPoU_Dcache)
+ LEXT(FlushPoU_Dcache)
++#if defined(ARM_CORTEX_A53)
++	push {r4, lr}
++	mrs r4, cpsr
++	cpsid if
++	sc9832e_cache_all c14, r0, r1, r2, r3, r12
++	msr cpsr_c, r4
++	pop {r4, pc}
++#else
+ 	mov		r0, #0
+ 	dsb
+ fpud_way:
+@@ -305,6 +373,7 @@ fpud_line:
+ 	adds	r0, r0, #1 << MMU_I7WAY				 // increment way
+ 	bcc		fpud_way							 // loop
+ 	dsb
++#endif
+ 	bx		lr
+ 
+ /*
+diff --git a/osfmk/arm/proc_reg.h b/osfmk/arm/proc_reg.h
+index 60248c3..f6db1cc 100644
+--- a/osfmk/arm/proc_reg.h
++++ b/osfmk/arm/proc_reg.h
+@@ -70,6 +70,19 @@
+ #include <pexpert/arm/board_config.h>
+ #endif
+ 
++#if defined(ARM_CORTEX_A53)
++#define __ARM_ARCH__ 7
++#define __ARM_SUB_ARCH__ CPU_ARCH_ARMv7k
++#define __ARM_VMSA__ 7
++#define __ARM_VFP__ 4
++#define __ARM_PTE_PHYSMAP__ 1
++#define __ARM_MP_EXT__ 1
++#define __ARM_COHERENT_CACHE__ 1
++#define __ARM_DEBUG__ 7
++#define __ARM_USER_PROTECT__ 1
++#define __ARM_TIME__ 1
++#endif
++
+ #if defined (ARMA7)
+ #define __ARM_ARCH__               7
+ #define __ARM_SUB_ARCH__           CPU_ARCH_ARMv7k
+@@ -253,7 +265,7 @@
+ 
+ #define DFSR_WRITE     0x00000800 /* write data abort fault */
+ 
+-#if defined (ARMA7) || defined (APPLE_ARM64_ARCH_FAMILY) || defined (BCM2837)
++#if defined (ARMA7) || defined(ARM_CORTEX_A53) || defined (APPLE_ARM64_ARCH_FAMILY) || defined (BCM2837)
+ 
+ #define TEST_FSR_VMFAULT(status) \
+ 	(((status) == FSR_PFAULT)     \
+@@ -278,7 +290,10 @@
+  * Cache configuration
+  */
+ 
+-#if defined (ARMA7)
++#if defined(ARM_CORTEX_A53)
++#define MMU_I_CLINE 6
++#define MMU_CLINE 6
++#elif defined (ARMA7)
+ 
+ /* I-Cache */
+ #define MMU_I_CLINE     5                      /* cache line size as 1<<MMU_I_CLINE (32) */
+@@ -456,7 +471,7 @@
+ 
+ #define PRRR_NOSn_ISH(region) (0x1<<((region)+24))
+ 
+-#if defined (ARMA7)
++#if defined (ARMA7) || defined(ARM_CORTEX_A53)
+ #define PRRR_SETUP (0x1F08022A)
+ #else
+ #error processor not supported
+@@ -476,7 +491,7 @@
+ #define NMRR_WRITETHRU   0x2 /* Write-Through, no Write-Allocate */
+ #define NMRR_WRITEBACKNO 0x3 /* Write-Back, no Write-Allocate */
+ 
+-#if defined (ARMA7)
++#if defined (ARMA7) || defined(ARM_CORTEX_A53)
+ #define NMRR_SETUP (0x01210121)
+ #else
+ #error processor not supported
+@@ -500,7 +515,7 @@
+ #define TTBR_SHARED           0x00000002 /* Shareable memory atribute */
+ #define TTBR_SHARED_NOTOUTER  0x00000020 /* Outer not shareable memory atribute */
+ 
+-#if defined (ARMA7)
++#if defined (ARMA7) || defined(ARM_CORTEX_A53)
+ #define TTBR_SETUP (TTBR_RGN_WRITEBACK|TTBR_IRGN_WRITEBACK|TTBR_SHARED)
+ #else
+ #error processor not supported
+diff --git a/osfmk/arm/sc9832e_cache.h b/osfmk/arm/sc9832e_cache.h
+new file mode 100644
+index 0000000..7ed69b0
+--- /dev/null
++++ b/osfmk/arm/sc9832e_cache.h
+@@ -0,0 +1,51 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++#ifndef SC9832E_CACHE_H
++#define SC9832E_CACHE_H
++
++// Early entry has no stack; callers provide five scratch registers and mask IRQ/FIQ.
++// Cortex-A53 has 64-byte lines; set and way counts come from the selected CCSIDR.
++.macro sc9832e_cache_all operation, way, level, step, sets, temporary
++    dsb sy
++    mov \level, #0
++L_cache_level\@:
++    mrc p15, 1, \sets, c0, c0, 1
++    add \temporary, \level, \level, lsr #1
++    lsr \sets, \sets, \temporary
++    and \sets, \sets, #7
++    cmp \sets, #2
++    blo L_cache_next\@
++    cmp \sets, #4
++    bhi L_cache_next\@
++    mcr p15, 2, \level, c0, c0, 0
++    isb
++    mrc p15, 1, \way, c0, c0, 0
++    ubfx \way, \way, #3, #10
++    clz \temporary, \way
++    lsl \way, \way, \temporary
++    mov \step, #1
++    lsl \step, \step, \temporary
++L_cache_way\@:
++    mrc p15, 1, \sets, c0, c0, 0
++    ubfx \sets, \sets, #13, #15
++    lsl \sets, \sets, #6
++L_cache_set\@:
++    orr \temporary, \way, \level
++    orr \temporary, \temporary, \sets
++    mcr p15, 0, \temporary, c7, \operation, 2
++    subs \sets, \sets, #64
++    bpl L_cache_set\@
++    cmp \way, #0
++    beq L_cache_next\@
++    sub \way, \way, \step
++    b L_cache_way\@
++L_cache_next\@:
++    dsb sy
++    add \level, \level, #2
++    cmp \level, #14
++    blo L_cache_level\@
++    mov \temporary, #0
++    mcr p15, 2, \temporary, c0, c0, 0
++    dsb sy
++    isb
++.endmacro
++#endif
+diff --git a/osfmk/arm/start.s b/osfmk/arm/start.s
+index be0db89..bf68b9c 100644
+--- a/osfmk/arm/start.s
++++ b/osfmk/arm/start.s
+@@ -28,6 +28,9 @@
+ 
+ #include <arm/asm.h>
+ #include <arm/proc_reg.h>
++#if defined(ARM_CORTEX_A53)
++#include <arm/sc9832e_cache.h>
++#endif
+ #include <mach_kdp.h>
+ #include "assym.s"
+ 
+@@ -280,6 +283,9 @@ doneveqp:
+ 	str		r11, [r5]							// store pte by base and index
+ 
+ 	// clean the dcache
++#if defined(ARM_CORTEX_A53)
++	sc9832e_cache_all c14, r2, r3, r5, r6, r11
++#else
+ 	mov		r11, #0
+ cleanflushway:
+ cleanflushline:		
+@@ -304,6 +310,7 @@ invall2flushline:
+ 	adds	r11, r11, #1 << L2_I7WAY			 // increment way
+ 	bcc		invall2flushway				 		 // loop
+ 
++#endif
+ #endif
+ 
+ 	mov		r11, #0
+diff --git a/pexpert/pexpert/arm/board_config.h b/pexpert/pexpert/arm/board_config.h
+index 1fe9426..073d9f7 100644
+--- a/pexpert/pexpert/arm/board_config.h
++++ b/pexpert/pexpert/arm/board_config.h
+@@ -5,5 +5,12 @@
+ #ifndef _PEXPERT_ARM_BOARD_CONFIG_H
+ #define _PEXPERT_ARM_BOARD_CONFIG_H
+ 
++#if defined(ARM_BOARD_CONFIG_SC9832E)
++#define ARM_CORTEX_A53 1
++#define MAX_CPUS 4
++#define MAX_CPU_CLUSTERS 1
++#define MAX_CPU_CLUSTER_PHY_ID 0
++#define MAX_L2_CLINE 6
++#endif
+ 
+ #endif /* ! _PEXPERT_ARM_BOARD_CONFIG_H */
+diff --git a/osfmk/arm/cpu.c b/osfmk/arm/cpu.c
+--- a/osfmk/arm/cpu.c
++++ b/osfmk/arm/cpu.c
+@@ -390,12 +390,9 @@
+ }
+ 
+ kern_return_t
+-cpu_data_register(cpu_data_t *cpu_data_ptr)
+-{
+-	int cpu;
+-
+-	cpu = OSIncrementAtomic((SInt32*)&real_ncpus);
+-	if (real_ncpus > ml_get_cpu_count()) {
++cpu_data_register(cpu_data_t *cpu_data_ptr, unsigned int cpu)
++{
++	if (cpu >= ml_get_cpu_count() || CpuDataEntries[cpu].cpu_data_vaddr != NULL) {
+ 		return KERN_FAILURE;
+ 	}
+ 
+@@ -403,6 +400,7 @@
+ 	__builtin_arm_dmb(DMB_ISH); // Ensure prior stores to cpu data are visible
+ 	CpuDataEntries[cpu].cpu_data_vaddr = cpu_data_ptr;
+ 	CpuDataEntries[cpu].cpu_data_paddr = (void *)ml_vtophys((vm_offset_t)cpu_data_ptr);
++	OSIncrementAtomic((SInt32 *)&real_ncpus);
+ 	return KERN_SUCCESS;
+ }
+ 
+@@ -438,10 +436,22 @@
+ 
+-		flush_dcache((vm_offset_t)&CpuDataEntries[cpu], sizeof(cpu_data_entry_t), FALSE);
+-		flush_dcache((vm_offset_t)cpu_data_ptr, sizeof(cpu_data_t), FALSE);
+-		(void) PE_cpu_start(cpu_data_ptr->cpu_id, (vm_offset_t)NULL, (vm_offset_t)NULL);
+-		return KERN_SUCCESS;
+-	}
+-}
++		CleanPoC_DcacheRegion_Force((vm_offset_t)&CpuDataEntries[cpu], sizeof(cpu_data_entry_t));
++		CleanPoC_DcacheRegion_Force((vm_offset_t)cpu_data_ptr, sizeof(cpu_data_t));
++		return PE_cpu_start(cpu_data_ptr->cpu_id, (vm_offset_t)NULL, (vm_offset_t)NULL);
++	}
++}
++
++#if defined(ARM_CORTEX_A53)
++_Static_assert(sizeof(cpu_data_entry_t) == 16 && offsetof(cpu_data_entry_t, cpu_data_vaddr) == 4,
++    "CpuDataEntries trampoline ABI");
++
++void
++sc9832e_secondary_start_addresses(unsigned int cpu, uint32_t *args, uint32_t *data, uint32_t *entry)
++{
++	*args = ml_static_vtop((vm_offset_t)BootArgs);
++	*data = (uintptr_t)CpuDataEntries[cpu].cpu_data_paddr;
++	*entry = start_cpu_paddr;
++}
++#endif
+ 
+ void
+ cpu_timebase_init(boolean_t from_boot __unused)
+@@ -579,6 +589,11 @@
+ 		CleanPoC_DcacheRegion((vm_offset_t) phystokv(gPhysBase), PAGE_SIZE);
+ 
+ 		resume_idle_cpu_paddr = (unsigned int)ml_static_vtop((vm_offset_t)&resume_idle_cpu);
++#if defined(ARM_CORTEX_A53)
++		// Secondary CPUs read BootArgs and non-lazy pointers at PoC before enabling caches.
++		CleanPoC_DcacheRegion_Force((vm_offset_t)BootArgs, sizeof(*BootArgs));
++		CleanPoC_Dcache();
++#endif
+ 	}
+ 
+ 	if (cpu_data_ptr == &BootCpuData) {
+diff --git a/osfmk/arm/cpuid.c b/osfmk/arm/cpuid.c
+--- a/osfmk/arm/cpuid.c
++++ b/osfmk/arm/cpuid.c
+@@ -378,6 +378,11 @@
+ 		cpuid_cache_info_p->c_l2size = (arm_cache_ccsidr_info.bits.NumSets + 1) * cpuid_cache_info_p->c_linesz * cpuid_cache_info_p->c_assoc;
+ 		cpuid_cache_info_p->c_inner_cache_size = cpuid_cache_info_p->c_dsize;
++#if defined(ARM_CORTEX_A53)
++		// Set/way maintenance does not snoop remote L1 caches on coherent SMP.
++		cpuid_cache_info_p->c_bulksize_op = 0;
++#else
+ 		cpuid_cache_info_p->c_bulksize_op = cpuid_cache_info_p->c_l2size;
++#endif
+ 
+ 		/* capri has a 2MB L2 cache unlike every other SoC up to this
+ 		 * point with a 1MB L2 cache, so to get the same performance
+@@ -400,6 +405,10 @@
+ 
+ 		cpuid_cache_info_p->c_inner_cache_size = cpuid_cache_info_p->c_dsize;
++#if defined(ARM_CORTEX_A53)
++		cpuid_cache_info_p->c_bulksize_op = 0;
++#else
+ 		cpuid_cache_info_p->c_bulksize_op = cpuid_cache_info_p->c_dsize;
++#endif
+ 	}
+ 
+ 	if (cpuid_cache_info_p->c_unified == 0) {
+diff --git a/osfmk/arm/cpu_data_internal.h b/osfmk/arm/cpu_data_internal.h
+--- a/osfmk/arm/cpu_data_internal.h
++++ b/osfmk/arm/cpu_data_internal.h
+@@ -329,7 +329,10 @@
+ extern void             cpu_stack_alloc(cpu_data_t*);
+ extern void             cpu_data_init(cpu_data_t *cpu_data_ptr);
+ extern void             cpu_data_free(cpu_data_t *cpu_data_ptr);
+-extern kern_return_t    cpu_data_register(cpu_data_t *cpu_data_ptr);
++extern kern_return_t    cpu_data_register(cpu_data_t *cpu_data_ptr, unsigned int cpu);
++#if defined(ARM_CORTEX_A53)
++extern void sc9832e_secondary_start_addresses(unsigned int cpu, uint32_t *args, uint32_t *data, uint32_t *entry);
++#endif
+ extern cpu_data_t      *processor_to_cpu_datap( processor_t processor);
+ 
+ #if __arm64__
+diff --git a/osfmk/arm/machine_routines.c b/osfmk/arm/machine_routines.c
+--- a/osfmk/arm/machine_routines.c
++++ b/osfmk/arm/machine_routines.c
+@@ -355,7 +355,7 @@
+ 	boolean_t       current_state;
+ 
+ 	current_state = ml_set_interrupts_enabled(FALSE);
+-	cpu_data_ptr = getCpuDatap();
++	cpu_data_ptr = CpuDataEntries[source].cpu_data_vaddr;
+ 
+ 	cpu_data_ptr->interrupt_nub = nub;
+ 	cpu_data_ptr->interrupt_source = source;
+@@ -578,7 +578,7 @@
+ 	this_cpu_datap->cpu_id = in_processor_info->cpu_id;
+ 
+ 	if (!is_boot_cpu) {
+-		if (cpu_data_register(this_cpu_datap) != KERN_SUCCESS) {
++		if (cpu_data_register(this_cpu_datap, in_processor_info->log_id) != KERN_SUCCESS) {
+ 			goto processor_register_error;
+ 		}
+ 	}

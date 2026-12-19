@@ -1,0 +1,551 @@
+diff --git a/osfmk/arm/arm_lpae_bootstrap.h b/osfmk/arm/arm_lpae_bootstrap.h
+--- a/osfmk/arm/arm_lpae_bootstrap.h
++++ b/osfmk/arm/arm_lpae_bootstrap.h
+@@ -11,6 +11,11 @@
+ 
+ extern const struct arm_lpae_phys_range *arm_lpae_outside_memory;
+ extern size_t arm_lpae_outside_memory_count;
++extern const struct arm_lpae_phys_range *arm_lpae_managed_outside_memory;
++extern size_t arm_lpae_managed_outside_count;
++
++// Call once after setting the boot memory totals and enabling runtime LPAE, before pmap_bootstrap.
++void arm_lpae_enable_managed_memory(uint64_t memory_limit);
+ 
+ // The ADT gives little-endian (base, size) pairs at 4-byte alignment.
+ static inline bool
+@@ -84,6 +89,68 @@
+ 		index -= pages;
+ 	}
+ 	return false;
++}
++
++// Limit the sorted ranges to full VM pages and the configured memory budget.
++static inline uint64_t
++arm_lpae_limit_memory_ranges(struct arm_lpae_phys_range *ranges, size_t *count,
++    unsigned vm_shift, uint64_t budget)
++{
++	const uint64_t mask = (UINT64_C(1) << vm_shift) - 1;
++	uint64_t selected = 0;
++	size_t used = 0;
++	for (size_t segment = 0; segment < *count; segment++) {
++		uint64_t base = (ranges[segment].base + mask) & ~mask;
++		uint64_t end = (ranges[segment].base + ranges[segment].size) & ~mask;
++		if (base >= end) {
++			continue;
++		}
++		uint64_t remaining = (budget - selected) & ~mask;
++		if (remaining == 0) {
++			break;
++		}
++		uint64_t size = end - base;
++		if (size > remaining) {
++			size = remaining;
++		}
++		ranges[used++] = (struct arm_lpae_phys_range){ base, size };
++		selected += size;
++	}
++	*count = used;
++	return selected;
++}
++
++struct arm_lpae_page_cursor {
++	size_t segment;
++	uint64_t offset;
++};
++
++// Iterate outside ranges in physical order, merging the boot window at its PA.
++static inline bool
++arm_lpae_next_page(const struct arm_lpae_phys_range *ranges, size_t count,
++    struct arm_lpae_page_cursor *cursor, uint64_t *boot_next, uint64_t boot_end,
++    unsigned vm_shift, uint32_t *page)
++{
++	uint64_t size = UINT64_C(1) << vm_shift;
++	if (cursor->segment < count) {
++		const struct arm_lpae_phys_range *range = &ranges[cursor->segment];
++		uint64_t outside_next = range->base + cursor->offset;
++		if (*boot_next == boot_end || outside_next < *boot_next) {
++			*page = (uint32_t)(outside_next >> vm_shift);
++			cursor->offset += size;
++			if (cursor->offset == range->size) {
++				cursor->segment++;
++				cursor->offset = 0;
++			}
++			return true;
++		}
++	}
++	if (*boot_next == boot_end) {
++		return false;
++	}
++	*page = (uint32_t)(*boot_next >> vm_shift);
++	*boot_next += size;
++	return true;
+ }
+ 
+ struct arm_lpae_bootstrap {
+diff --git a/osfmk/arm/arm_vm_init.c b/osfmk/arm/arm_vm_init.c
+--- a/osfmk/arm/arm_vm_init.c
++++ b/osfmk/arm/arm_vm_init.c
+@@ -170,6 +170,45 @@
+ struct arm_lpae_reset_state arm_lpae_reset_roots;
+ const struct arm_lpae_phys_range *arm_lpae_outside_memory;
+ size_t arm_lpae_outside_memory_count;
++const struct arm_lpae_phys_range *arm_lpae_managed_outside_memory;
++size_t arm_lpae_managed_outside_count;
++
++void
++arm_lpae_enable_managed_memory(uint64_t memory_limit)
++{
++	if (arm_lpae_outside_memory_count == 0) {
++		return;
++	}
++
++	// The caller has installed runtime long-descriptor pmap and still owns the boot allocator.
++	size_t bytes = arm_lpae_outside_memory_count * sizeof(*arm_lpae_outside_memory);
++	const size_t align_mask = __alignof(struct arm_lpae_phys_range) - 1;
++	pmap_paddr_t start = (avail_start + align_mask) & ~align_mask;
++	if (start > avail_end || bytes > avail_end - start) {
++		panic("Insufficient boot memory for managed RAM ranges");
++	}
++	struct arm_lpae_phys_range *ranges = (struct arm_lpae_phys_range *)phystokv(start);
++	memcpy(ranges, arm_lpae_outside_memory, bytes);
++	uint64_t budget = memory_limit == 0 ? UINT64_MAX : memory_limit - mem_size;
++	size_t count = arm_lpae_outside_memory_count;
++	uint64_t selected = arm_lpae_limit_memory_ranges(ranges, &count, PAGE_SHIFT, budget);
++
++	uint64_t outside_bytes = 0;
++	for (size_t i = 0; i < arm_lpae_outside_memory_count; i++) {
++		outside_bytes += arm_lpae_outside_memory[i].size;
++	}
++	mem_actual += outside_bytes;
++	max_mem_actual = memory_limit == 0 ? mem_actual : MIN(memory_limit, mem_actual);
++	max_mem += selected;
++	if (count != 0) {
++		pmap_paddr_t end = start + count * sizeof(*ranges);
++		sane_size -= end - avail_start;
++		avail_start = end;
++	}
++	sane_size += selected;
++	arm_lpae_managed_outside_memory = ranges;
++	arm_lpae_managed_outside_count = count;
++}
+ 
+ void
+ arm_lpae_publish_reset_roots(uint32_t resume_ttbr0, uint32_t resume_ttbr1,
+diff --git a/osfmk/arm/pmap/pmap_data.h b/osfmk/arm/pmap/pmap_data.h
+--- a/osfmk/arm/pmap/pmap_data.h
++++ b/osfmk/arm/pmap/pmap_data.h
+@@ -57,6 +57,9 @@
+  */
+ #include <arm/pmap.h>
+ #include <arm/pmap/pmap_pt_geometry.h>
++#if defined(__arm__) && defined(ARM_CORTEX_A53)
++#include <arm/arm_lpae_bootstrap.h>
++#endif
+ 
+ /**
+  * These values represent the first and last kernel-managed physical addresses.
+@@ -75,9 +78,18 @@
+  * @param pa The physical address to check.
+  */
+ static inline bool
+-pa_valid(pmap_paddr_t pa)
+-{
+-	return (pa >= vm_first_phys) && (pa < vm_last_phys);
++pa_valid(uint64_t pa)
++{
++	if (pa >= vm_first_phys && pa < vm_last_phys) {
++		return true;
++	}
++#if defined(__arm__) && defined(ARM_CORTEX_A53)
++	uint32_t index;
++	return arm_lpae_page_index(arm_lpae_managed_outside_memory, arm_lpae_managed_outside_count,
++	           PAGE_SHIFT, pa, &index);
++#else
++	return false;
++#endif
+ }
+ 
+ /**
+@@ -98,9 +110,20 @@
+  *       kernel-managed.
+  */
+ static inline unsigned int
+-pa_index(pmap_paddr_t pa)
+-{
+-	return (unsigned int)atop(pa - vm_first_phys);
++pa_index(uint64_t pa)
++{
++#if defined(__arm__) && defined(ARM_CORTEX_A53)
++	if (arm_lpae_managed_outside_count != 0 && (pa < vm_first_phys || pa >= vm_last_phys)) {
++		uint32_t index;
++		if (arm_lpae_page_index(arm_lpae_managed_outside_memory, arm_lpae_managed_outside_count,
++		    PAGE_SHIFT, pa, &index)) {
++			// Aperture indices also index the linear direct map.
++			return (unsigned int)atop_64(vm_last_phys - vm_first_phys) + index;
++		}
++		return UINT32_MAX;
++	}
++#endif
++	return (unsigned int)atop_64(pa - vm_first_phys);
+ }
+ 
+ /* See the definition of pv_head_table for more information. */
+@@ -1264,7 +1287,7 @@
+  * @param bits The flags to set in the entry.
+  */
+ static inline void
+-ppattr_pa_set_bits(pmap_paddr_t pa, pp_attr_t bits)
++ppattr_pa_set_bits(uint64_t pa, pp_attr_t bits)
+ {
+ 	if (pa_valid(pa)) {
+ 		ppattr_set_bits(pa_index(pa), bits);
+@@ -1279,7 +1302,7 @@
+  * @param bits The flags to clear in the entry.
+  */
+ static inline void
+-ppattr_pa_clear_bits(pmap_paddr_t pa, pp_attr_t bits)
++ppattr_pa_clear_bits(uint64_t pa, pp_attr_t bits)
+ {
+ 	if (pa_valid(pa)) {
+ 		ppattr_clear_bits(pa_index(pa), bits);
+@@ -1297,7 +1320,7 @@
+  *         depending on whether the bits are set.
+  */
+ static inline bool
+-ppattr_pa_test_bits(pmap_paddr_t pa, pp_attr_t bits)
++ppattr_pa_test_bits(uint64_t pa, pp_attr_t bits)
+ {
+ 	return pa_valid(pa) ? ppattr_test_bits(pa_index(pa), bits) : false;
+ }
+diff --git a/osfmk/arm/pmap/pmap_data.c b/osfmk/arm/pmap/pmap_data.c
+--- a/osfmk/arm/pmap/pmap_data.c
++++ b/osfmk/arm/pmap/pmap_data.c
+@@ -596,8 +596,12 @@
+ 	 * To do this, start by calculating the number of leaf page tables that are
+ 	 * needed to cover all of kernel-managed physical memory.
+ 	 */
++	uint64_t managed_bytes = mem_size;
++#if defined(__arm__) && defined(ARM_CORTEX_A53)
++	managed_bytes = max_mem;
++#endif
+ 	const uint32_t num_leaf_page_tables =
+-	    (uint32_t)(mem_size / ((PAGE_SIZE / sizeof(pt_entry_t)) * ARM_PGBYTES));
++	    (uint32_t)(managed_bytes / ((PAGE_SIZE / sizeof(pt_entry_t)) * ARM_PGBYTES));
+ 
+ 	/**
+ 	 * There should be one PTD per page table (times 2 since we want twice the
+@@ -612,7 +616,7 @@
+ 	vm_size_t ptd_root_table_size = num_ptd_pages * PAGE_SIZE;
+ 
+ 	/* Number of VM pages that span all of kernel-managed memory. */
+-	const unsigned int npages = (unsigned int)atop(mem_size);
++	const unsigned int npages = (unsigned int)atop_64(managed_bytes);
+ 
+ 	/* The pv_head_table and pp_attr_table both have one entry per VM page. */
+ 	const vm_size_t pp_attr_table_size = npages * sizeof(pp_attr_t);
+diff --git a/osfmk/arm/pmap.c b/osfmk/arm/pmap.c
+--- a/osfmk/arm/pmap.c
++++ b/osfmk/arm/pmap.c
+@@ -2502,6 +2502,9 @@
+  */
+ static unsigned int avail_page_count = 0;
+ static bool need_ram_ranges_init = true;
++#if defined(__arm__) && defined(ARM_CORTEX_A53)
++static struct arm_lpae_page_cursor outside_page_cursor;
++#endif
+ 
+ #if defined(__arm64__)
+ pmap_paddr_t *bad_ram_pages = NULL;
+@@ -2613,6 +2616,11 @@
+ 	assert(first == (first & ~PAGE_MASK));
+ 	assert(end == (end & ~PAGE_MASK));
+ 	avail_page_count = atop(end - first);
++#if defined(__arm__) && defined(ARM_CORTEX_A53)
++	if (arm_lpae_managed_outside_count != 0) {
++		avail_page_count += (unsigned int)atop_64(max_mem - mem_size);
++	}
++#endif
+ 
+ #if defined(__arm64__)
+ 	/*
+@@ -2673,6 +2681,21 @@
+ 	ppnum_t            * pnum,
+ 	__unused boolean_t might_free)
+ {
++#if defined(__arm__) && defined(ARM_CORTEX_A53)
++	if (arm_lpae_managed_outside_count != 0) {
++		if (need_ram_ranges_init) {
++			initialize_ram_ranges();
++		}
++		if (first_avail == avail_end) {
++			return FALSE;
++		}
++		// Early allocations need the boot aperture before pageable memory is initialized.
++		*pnum = (ppnum_t)atop(first_avail);
++		first_avail += PAGE_SIZE;
++		avail_page_count--;
++		return TRUE;
++	}
++#endif
+ 	return pmap_next_page(pnum);
+ }
+ 
+@@ -2684,6 +2707,20 @@
+ 	if (need_ram_ranges_init) {
+ 		initialize_ram_ranges();
+ 	}
++#if defined(__arm__) && defined(ARM_CORTEX_A53)
++	if (arm_lpae_managed_outside_count != 0) {
++		uint64_t boot_next = first_avail;
++		if (!arm_lpae_next_page(arm_lpae_managed_outside_memory, arm_lpae_managed_outside_count,
++		    &outside_page_cursor, &boot_next, avail_end, PAGE_SHIFT, pnum)) {
++			assert(avail_page_count == 0);
++			return FALSE;
++		}
++		first_avail = (pmap_paddr_t)boot_next;
++		assert(avail_page_count > 0);
++		avail_page_count--;
++		return TRUE;
++	}
++#endif
+ 
+ #if defined(__arm64__)
+ 	/*
+@@ -2773,9 +2810,9 @@
+ bool
+ pmap_verify_free(ppnum_t ppnum)
+ {
+-	const pmap_paddr_t pa = ptoa(ppnum);
+-
+-	assert(pa != vm_page_fictitious_addr);
++	const uint64_t pa = ptoa_64(ppnum);
++
++	assert(ppnum != vm_page_fictitious_addr);
+ 
+ 	/* Only mappings to kernel-managed physical memory are tracked. */
+ 	if (!pa_valid(pa)) {
+@@ -2803,7 +2840,7 @@
+ void
+ pmap_assert_free(ppnum_t ppnum)
+ {
+-	const pmap_paddr_t pa = ptoa(ppnum);
++	const uint64_t pa = ptoa_64(ppnum);
+ 
+ 	/* Only mappings to kernel-managed physical memory are tracked. */
+ 	if (__probable(!pa_valid(pa) || pmap_verify_free(ppnum))) {
+@@ -7308,11 +7345,28 @@
+ 	unsigned int   *addr;
+ 	int             count;
+ 
+-	addr = (unsigned int *) phystokv(ptoa(pn));
++	uint64_t pa = ptoa_64(pn);
++#if defined(__arm__) && defined(ARM_CORTEX_A53)
++	unsigned int window = CPUWINDOWS_MAX;
++	if (arm_lpae_managed_outside_count != 0 && arm_physmap_span(pa) == 0) {
++		mp_disable_preemption();
++		window = pmap_map_cpu_windows_copy(pn, VM_PROT_READ | VM_PROT_WRITE, pmap_cache_attributes(pn));
++		addr = (unsigned int *)pmap_cpu_windows_copy_addr(cpu_number(), window);
++	} else
++#endif
++	{
++		addr = (unsigned int *)phystokv((pmap_paddr_t)pa);
++	}
+ 	count = PAGE_SIZE / sizeof(unsigned int);
+ 	while (count--) {
+ 		*addr++ = fill;
+ 	}
++#if defined(__arm__) && defined(ARM_CORTEX_A53)
++	if (window != CPUWINDOWS_MAX) {
++		pmap_unmap_cpu_windows_copy(window);
++		mp_enable_preemption();
++	}
++#endif
+ }
+ 
+ extern void     mapping_set_mod(ppnum_t pn);
+@@ -7350,7 +7404,7 @@
+ 	void            *arg,
+ 	pmap_tlb_flush_range_t *flush_range)
+ {
+-	pmap_paddr_t    pa = ptoa(pn);
++	uint64_t        pa = ptoa_64(pn);
+ 	vm_prot_t       allow_mode = VM_PROT_ALL;
+ 
+ #if XNU_MONITOR
+@@ -7581,7 +7635,7 @@
+ 	ppnum_t pn,
+ 	unsigned int bits)
+ {
+-	pmap_paddr_t    pa = ptoa(pn);
++	uint64_t        pa = ptoa_64(pn);
+ 	assert(pn != vm_page_fictitious_addr);
+ 
+ #if XNU_MONITOR
+@@ -7621,7 +7675,7 @@
+ 	ppnum_t pn,
+ 	unsigned int bits)
+ {
+-	pmap_paddr_t    pa = ptoa(pn);
++	uint64_t        pa = ptoa_64(pn);
+ 	assert(pn != vm_page_fictitious_addr);
+ 	return ppattr_pa_test_bits(pa, (pp_attr_t)bits);
+ }
+@@ -7835,14 +7889,23 @@
+ boolean_t
+ pmap_has_managed_page(ppnum_t first, ppnum_t last)
+ {
+-	if (ptoa(first) >= vm_last_phys) {
+-		return FALSE;
+-	}
+-	if (ptoa(last) < vm_first_phys) {
+-		return FALSE;
+-	}
+-
+-	return TRUE;
++	const uint64_t start = ptoa_64(first);
++	const uint64_t end = ptoa_64(last);
++	if (start < vm_last_phys && end >= vm_first_phys) {
++		return TRUE;
++	}
++#if defined(__arm__) && defined(ARM_CORTEX_A53)
++	for (size_t i = 0; i < arm_lpae_managed_outside_count; i++) {
++		const struct arm_lpae_phys_range *range = &arm_lpae_managed_outside_memory[i];
++		if (range->base > end) {
++			break;
++		}
++		if (start < range->base + range->size) {
++			return TRUE;
++		}
++	}
++#endif
++	return FALSE;
+ }
+ 
+ /*
+@@ -7860,7 +7923,7 @@
+ #if DEVELOPMENT || DEBUG
+ 	boolean_t result = FALSE;
+ 
+-	if (!pa_valid(ptoa(pn))) {
++	if (!pa_valid(ptoa_64(pn))) {
+ 		return FALSE;
+ 	}
+ 
+@@ -7878,7 +7941,7 @@
+ 	ppnum_t pn)
+ {
+ #if DEVELOPMENT || DEBUG
+-	if (!pa_valid(ptoa(pn))) {
++	if (!pa_valid(ptoa_64(pn))) {
+ 		return;
+ 	}
+ 
+@@ -7893,7 +7956,7 @@
+ 	ppnum_t pn)
+ {
+ #if DEVELOPMENT || DEBUG
+-	if (!pa_valid(ptoa(pn))) {
++	if (!pa_valid(ptoa_64(pn))) {
+ 		return;
+ 	}
+ 
+@@ -7907,7 +7970,7 @@
+ boolean_t
+ pmap_is_monitor(ppnum_t pn)
+ {
+-	assert(pa_valid(ptoa(pn)));
++	assert(pa_valid(ptoa_64(pn)));
+ 	return phys_attribute_test(pn, PP_ATTR_MONITOR);
+ }
+ #endif
+@@ -7917,7 +7980,7 @@
+ {
+ #if !XNU_MONITOR
+ 	unsigned int    pai;
+-	pmap_paddr_t    phys = ptoa(pn);
++	uint64_t        phys = ptoa_64(pn);
+ 
+ 	if (pa_valid(phys)) {
+ 		pai = pa_index(phys);
+@@ -7935,7 +7998,7 @@
+ {
+ #if !XNU_MONITOR
+ 	unsigned int    pai;
+-	pmap_paddr_t    phys = ptoa(pn);
++	uint64_t        phys = ptoa_64(pn);
+ 
+ 	if (pa_valid(phys)) {
+ 		pai = pa_index(phys);
+@@ -10526,17 +10589,14 @@
+ pmap_cache_attributes(
+ 	ppnum_t pn)
+ {
+-	pmap_paddr_t    paddr;
++	const uint64_t physical = ptoa_64(pn);
+ 	unsigned int    pai;
+ 	unsigned int    result;
+ 	pp_attr_t       pp_attr_current;
+ 
+-	const uint64_t physical = ptoa_64(pn);
+-	paddr = (pmap_paddr_t)physical;
+-
+ 	assert(vm_last_phys > vm_first_phys); // Check that pmap has been bootstrapped
+ 
+-	if (paddr != physical || !pa_valid(paddr)) {
++	if (!pa_valid(physical)) {
+ #if defined(__arm__) && defined(ARM_CORTEX_A53)
+ 		uint32_t index;
+ 		if (arm_lpae_outside_memory_count != 0 && (arm_lpae_ttbcr() & ARM_LPAE_TTBCR_EAE) &&
+@@ -10550,7 +10610,7 @@
+ 
+ 	result = VM_WIMG_DEFAULT;
+ 
+-	pai = pa_index(paddr);
++	pai = pa_index(physical);
+ 
+ 	pp_attr_current = pp_attr_table[pai];
+ 	if (pp_attr_current & PP_ATTR_WIMG_MASK) {
+@@ -11372,14 +11432,14 @@
+ pmap_valid_page(
+ 	ppnum_t pn)
+ {
+-	return pa_valid(ptoa(pn));
++	return pa_valid(ptoa_64(pn));
+ }
+ 
+ boolean_t
+ pmap_bootloader_page(
+ 	ppnum_t pn)
+ {
+-	pmap_paddr_t paddr = ptoa(pn);
++	uint64_t paddr = ptoa_64(pn);
+ 
+ 	if (pa_valid(paddr)) {
+ 		return FALSE;
+@@ -13678,6 +13738,26 @@
+ 	    !arm_lpae_page_index(available, available_count, ARM_LPAE_PAGE_SHIFT, 0x81001000, &page_index) &&
+ 	    !arm_lpae_page_address(available, available_count, ARM_LPAE_PAGE_SHIFT, 65, &page_address);
+ 	T_ASSERT(dense, "Index discontiguous low and high physical pages without counting holes");
++	struct arm_lpae_phys_range trimmed[] = {
++		{ 0x81001000, 0xb000 },
++		{ UINT64_C(0x100000000), 0x8000 },
++	};
++	size_t trimmed_count = sizeof(trimmed) / sizeof(trimmed[0]);
++	uint64_t selected = arm_lpae_limit_memory_ranges(trimmed, &trimmed_count, 14, 0xc001);
++	T_ASSERT(selected == 0xc000 && trimmed_count == 2 &&
++	    trimmed[0].base == 0x81004000 && trimmed[0].size == 0x8000 && trimmed[1].size == 0x4000,
++	    "Trim fragments to full VM pages and the memory limit");
++	struct arm_lpae_page_cursor cursor = { 0 };
++	uint64_t boot_next = 0xc0004000;
++	uint64_t boot_end = 0xc0008000;
++	const uint32_t ordered[] = { 0x20401, 0x20402, 0x30001, 0x40000 };
++	uint32_t page;
++	for (size_t i = 0; i < sizeof(ordered) / sizeof(ordered[0]); i++) {
++		T_ASSERT(arm_lpae_next_page(trimmed, trimmed_count, &cursor, &boot_next, boot_end, 14, &page) &&
++		    page == ordered[i], "Enumerate usable pages in PA order across holes");
++	}
++	T_ASSERT(!arm_lpae_next_page(trimmed, trimmed_count, &cursor, &boot_next, boot_end, 14, &page),
++	    "Finish after all managed pages are enumerated");
+ 	// Exercise the same atomic write used for live table entries on an
+ 	// unpublished descriptor, including a compressed software marker.
+ 	uint64_t descriptor __attribute__((aligned(sizeof(uint64_t)))) = 0;

@@ -1,0 +1,674 @@
+diff --git a/osfmk/arm/caches_internal.h b/osfmk/arm/caches_internal.h
+--- a/osfmk/arm/caches_internal.h
++++ b/osfmk/arm/caches_internal.h
+@@ -31,6 +31,17 @@
+ #include <arm/proc_reg.h>
+ 
+ #include <kern/kern_types.h>
++
++#if defined(__arm__) && defined(MACH_KERNEL_PRIVATE)
++#include <mach/vm_param.h>
++
++static inline vm_size_t
++arm_physmap_span(addr64_t address)
++{
++	uint64_t offset = address - gPhysBase;
++	return offset < mem_size ? mem_size - offset : 0;
++}
++#endif
+ 
+ extern void flush_dcache_syscall( vm_offset_t addr, unsigned length);
+ 
+diff --git a/osfmk/arm/pmap.c b/osfmk/arm/pmap.c
+--- a/osfmk/arm/pmap.c
++++ b/osfmk/arm/pmap.c
+@@ -7278,7 +7278,7 @@
+ pmap_sync_page_attributes_phys(
+ 	ppnum_t pp)
+ {
+-	flush_dcache((vm_offset_t) (pp << PAGE_SHIFT), PAGE_SIZE, TRUE);
++	flush_dcache64(ptoa_64(pp), PAGE_SIZE, TRUE);
+ }
+ 
+ #if CONFIG_COREDUMP
+diff --git a/osfmk/arm/caches.c b/osfmk/arm/caches.c
+--- a/osfmk/arm/caches.c
++++ b/osfmk/arm/caches.c
+@@ -46,6 +46,7 @@
+ #include <vm/pmap.h>
+ 
+ #include <arm/misc_protos.h>
++#include <arm/arm_lpae.h>
+ 
+ /*
+  * dcache_incoherent_io_flush64() dcache_incoherent_io_store64() result info
+@@ -53,76 +54,127 @@
+ #define LWOpDone 1
+ #define BWOpDone 3
+ 
++void
++invalidate_icache64(addr64_t address, unsigned length, boolean_t physical)
++{
++	if (!physical) {
++		if (length != 0) {
++			InvalidatePoU_IcacheRegion((vm_offset_t)address, length);
++		}
++		return;
++	}
++
++	bool used_windows = false;
++	while (length != 0) {
++		vm_size_t span = arm_physmap_span(address);
++		if (span != 0) {
++			span = MIN(length, span);
++			InvalidatePoU_IcacheRegion(phystokv((pmap_paddr_t)address), span);
++		} else {
++			vm_offset_t offset = address & PAGE_MASK;
++			ppnum_t page = atop_64(address);
++			span = MIN(length, PAGE_SIZE - offset);
++			mp_disable_preemption();
++			unsigned int window = pmap_map_cpu_windows_copy(page, VM_PROT_READ, pmap_cache_attributes(page));
++			CleanPoU_DcacheRegion(pmap_cpu_windows_copy_addr(cpu_number(), window) + offset, span);
++			pmap_unmap_cpu_windows_copy(window);
++			mp_enable_preemption();
++			used_windows = true;
++		}
++		address += span;
++		length -= span;
++	}
++	if (used_windows) {
++		// Instruction lines can be tagged by an alias other than the copy window.
++#if defined(ARM_CORTEX_A53) || __ARM_MP_EXT__
++		uint32_t ignored = 0;
++		__asm__ volatile("dsb ish\n\tmcr p15, 0, %0, c7, c1, 0\n\tdsb ish\n\tisb"
++		    :: "r"(ignored) : "memory");
++#else
++		InvalidatePoU_Icache();
++#endif
++	}
++}
++
++void
++invalidate_icache(vm_offset_t va, unsigned length, boolean_t physical)
++{
++	invalidate_icache64(va, length, physical);
++}
++
+ #ifndef __ARM_COHERENT_IO__
+ 
+ TUNABLE(bool, up_style_idle_exit, "up_style_idle_exit", false);
+ 
+-void
+-flush_dcache(
+-	vm_offset_t addr,
+-	unsigned length,
+-	boolean_t phys)
+-{
+-	cpu_data_t      *cpu_data_ptr = getCpuDatap();
+-	vm_offset_t     vaddr;
+-	addr64_t        paddr;
+-	vm_size_t       count;
+-
+-	while (length > 0) {
+-		if (phys) {
+-			count = length;
+-			paddr = CAST_DOWN(pmap_paddr_t, addr);
+-			vaddr = phystokv_range(paddr, &count);
++static void
++cache_dcache_range(addr64_t address, unsigned length, bool physical, bool clean_only)
++{
++	while (length != 0) {
++		uint64_t pa = address;
++		vm_offset_t va;
++		vm_size_t span;
++		unsigned int window = CPUWINDOWS_MAX;
++		bool needs_outer_cache = true;
++
++		if (!physical) {
++			va = (vm_offset_t)address;
++			span = PAGE_SIZE - (va & PAGE_MASK);
++			pa = 0;
++		} else if ((span = arm_physmap_span(pa)) != 0) {
++			va = phystokv((pmap_paddr_t)pa);
+ 		} else {
+-			paddr = kvtophys(addr);
+-			vaddr = addr;
+-			count = PAGE_SIZE - (addr & PAGE_MASK);
+-			if (count > length) {
+-				count = length;
++			vm_offset_t offset = pa & PAGE_MASK;
++			ppnum_t page = atop_64(pa);
++			span = PAGE_SIZE - offset;
++			unsigned int wimg = pmap_cache_attributes(page);
++			unsigned int mode = wimg & VM_WIMG_MASK;
++			needs_outer_cache = mode == VM_WIMG_DEFAULT || mode == VM_WIMG_WTHRU || mode == VM_WIMG_INNERWBACK;
++			mp_disable_preemption();
++			window = pmap_map_cpu_windows_copy(page, VM_PROT_READ | VM_PROT_WRITE, wimg);
++			va = pmap_cpu_windows_copy_addr(cpu_number(), window) + offset;
++		}
++
++		cpu_data_t *cpu = getCpuDatap();
++		if (!physical && cpu->cpu_cache_dispatch != NULL) {
++			pa = mmu_kvtop64(va);
++			if (pa == 0) {
++				pa = kvtophys(va);
+ 			}
+ 		}
+-		FlushPoC_DcacheRegion(vaddr, (unsigned)count);
+-		if (paddr && (cpu_data_ptr->cpu_cache_dispatch != NULL)) {
+-			cpu_data_ptr->cpu_cache_dispatch(cpu_data_ptr->cpu_id, CacheCleanFlushRegion, (unsigned int) paddr, (unsigned)count);
+-		}
+-		addr += count;
++		vm_size_t count = MIN(length, span);
++		if (clean_only) {
++			CleanPoC_DcacheRegion(va, count);
++		} else {
++			FlushPoC_DcacheRegion(va, count);
++		}
++		if (needs_outer_cache && cpu->cpu_cache_dispatch != NULL && pa != 0) {
++			// The external cache callback accepts a 32-bit range.
++			if (pa > UINT32_MAX) {
++				cpu->cpu_cache_dispatch(cpu->cpu_id, clean_only ? CacheClean : CacheCleanFlush, 0, 0);
++			} else {
++				cpu->cpu_cache_dispatch(cpu->cpu_id, clean_only ? CacheCleanRegion : CacheCleanFlushRegion,
++				    (unsigned int)pa, (unsigned int)count);
++			}
++		}
++		if (window != CPUWINDOWS_MAX) {
++			pmap_unmap_cpu_windows_copy(window);
++			mp_enable_preemption();
++		}
++		address += count;
+ 		length -= count;
+ 	}
+-	return;
+-}
+-
+-void
+-clean_dcache(
+-	vm_offset_t addr,
+-	unsigned length,
+-	boolean_t phys)
+-{
+-	cpu_data_t      *cpu_data_ptr = getCpuDatap();
+-	vm_offset_t     vaddr;
+-	addr64_t        paddr;
+-	vm_size_t       count;
+-
+-	while (length > 0) {
+-		if (phys) {
+-			count = length;
+-			paddr = CAST_DOWN(pmap_paddr_t, addr);
+-			vaddr = phystokv_range(paddr, &count);
+-		} else {
+-			paddr = kvtophys(addr);
+-			vaddr = addr;
+-			count = PAGE_SIZE - (addr & PAGE_MASK);
+-			if (count > length) {
+-				count = length;
+-			}
+-		}
+-		CleanPoC_DcacheRegion(vaddr, (unsigned)count);
+-		if (paddr && (cpu_data_ptr->cpu_cache_dispatch != NULL)) {
+-			cpu_data_ptr->cpu_cache_dispatch(cpu_data_ptr->cpu_id, CacheCleanRegion, (unsigned int) paddr, (unsigned)count);
+-		}
+-		addr += count;
+-		length -= count;
+-	}
+-	return;
++}
++
++void
++flush_dcache64(addr64_t address, unsigned length, boolean_t physical)
++{
++	cache_dcache_range(address, length, physical, false);
++}
++
++void
++clean_dcache64(addr64_t address, unsigned length, boolean_t physical)
++{
++	cache_dcache_range(address, length, physical, true);
+ }
+ 
+ void
+@@ -165,38 +217,7 @@
+ #endif
+ 		*res = BWOpDone;
+ 	} else {
+-		vm_offset_t     vaddr;
+-		pmap_paddr_t    paddr = CAST_DOWN(pmap_paddr_t, pa);
+-		vm_size_t       count;
+-		unsigned int    wimg_bits, index;
+-
+-		while (size > 0) {
+-			if (isphysmem(paddr)) {
+-				count = size;
+-				vaddr = phystokv_range(paddr, &count);
+-			} else {
+-				count = PAGE_SIZE - (paddr & PAGE_MASK);
+-				if (count > size) {
+-					count = size;
+-				}
+-
+-				wimg_bits = pmap_cache_attributes((ppnum_t) (paddr >> PAGE_SHIFT));
+-				mp_disable_preemption();
+-				index = pmap_map_cpu_windows_copy((ppnum_t) (paddr >> PAGE_SHIFT), VM_PROT_READ | VM_PROT_WRITE, wimg_bits);
+-				vaddr = pmap_cpu_windows_copy_addr(cpu_number(), index) | (paddr & PAGE_MASK);
+-			}
+-			FlushPoC_DcacheRegion(vaddr, (unsigned)count);
+-			if (isphysmem(paddr)) {
+-				if (cpu_data_ptr->cpu_cache_dispatch != NULL) {
+-					cpu_data_ptr->cpu_cache_dispatch(cpu_data_ptr->cpu_id, CacheCleanFlushRegion, (unsigned int) paddr, (unsigned)count);
+-				}
+-			} else {
+-				pmap_unmap_cpu_windows_copy(index);
+-				mp_enable_preemption();
+-			}
+-			paddr += count;
+-			size -= count;
+-		}
++		cache_dcache_range(pa, size, true, false);
+ 	}
+ 
+ 	return;
+@@ -209,11 +230,10 @@
+ 	unsigned int remaining,
+ 	unsigned int *res)
+ {
+-	pmap_paddr_t paddr = CAST_DOWN(pmap_paddr_t, pa);
+ 	cpu_data_t *cpu_data_ptr = getCpuDatap();
+ 
+-	if (isphysmem(paddr)) {
+-		unsigned int wimg_bits = pmap_cache_attributes((ppnum_t) (paddr >> PAGE_SHIFT));
++	if (arm_physmap_span(pa) != 0) {
++		unsigned int wimg_bits = pmap_cache_attributes(atop_64(pa));
+ 		if ((wimg_bits == VM_WIMG_IO) || (wimg_bits == VM_WIMG_WCOMB) || (wimg_bits == VM_WIMG_RT)) {
+ 			return;
+ 		}
+@@ -233,36 +253,7 @@
+ #endif
+ 		*res = BWOpDone;
+ 	} else {
+-		vm_offset_t     vaddr;
+-		vm_size_t       count;
+-		unsigned int    wimg_bits, index;
+-
+-		while (size > 0) {
+-			if (isphysmem(paddr)) {
+-				count = size;
+-				vaddr = phystokv_range(paddr, &count);
+-			} else {
+-				count = PAGE_SIZE - (paddr & PAGE_MASK);
+-				if (count > size) {
+-					count = size;
+-				}
+-				wimg_bits = pmap_cache_attributes((ppnum_t) (paddr >> PAGE_SHIFT));
+-				mp_disable_preemption();
+-				index = pmap_map_cpu_windows_copy((ppnum_t) (paddr >> PAGE_SHIFT), VM_PROT_READ | VM_PROT_WRITE, wimg_bits);
+-				vaddr = pmap_cpu_windows_copy_addr(cpu_number(), index) | (paddr & PAGE_MASK);
+-			}
+-			CleanPoC_DcacheRegion(vaddr, (unsigned)count);
+-			if (isphysmem(paddr)) {
+-				if (cpu_data_ptr->cpu_cache_dispatch != NULL) {
+-					cpu_data_ptr->cpu_cache_dispatch(cpu_data_ptr->cpu_id, CacheCleanRegion, (unsigned int) paddr, (unsigned)count);
+-				}
+-			} else {
+-				pmap_unmap_cpu_windows_copy(index);
+-				mp_enable_preemption();
+-			}
+-			paddr += count;
+-			size -= count;
+-		}
++		cache_dcache_range(pa, size, true, true);
+ 	}
+ 
+ 	return;
+@@ -273,11 +264,13 @@
+ 	ppnum_t pp
+ 	)
+ {
+-	pmap_paddr_t    paddr = ptoa(pp);
+-
+-	if (isphysmem(paddr)) {
+-		vm_offset_t     vaddr = phystokv(paddr);
+-		InvalidatePoU_IcacheRegion(vaddr, PAGE_SIZE);
++	const uint64_t pa = ptoa_64(pp);
++	if (arm_physmap_span(pa) != 0
++#if defined(ARM_CORTEX_A53)
++	    || (arm_lpae_ttbcr() & ARM_LPAE_TTBCR_EAE)
++#endif
++	    ) {
++		invalidate_icache64(pa, PAGE_SIZE, TRUE);
+ 	} else {
+ 		FlushPoC_Dcache();
+ 		InvalidatePoU_Icache();
+@@ -599,8 +592,8 @@
+ #else   /* __ARM_COHERENT_IO__ */
+ 
+ void
+-flush_dcache(
+-	__unused vm_offset_t addr,
++flush_dcache64(
++	__unused addr64_t addr,
+ 	__unused unsigned length,
+ 	__unused boolean_t phys)
+ {
+@@ -608,8 +601,8 @@
+ }
+ 
+ void
+-clean_dcache(
+-	__unused vm_offset_t addr,
++clean_dcache64(
++	__unused addr64_t addr,
+ 	__unused unsigned length,
+ 	__unused boolean_t phys)
+ {
+@@ -653,11 +646,13 @@
+ 	ppnum_t pp
+ 	)
+ {
+-	pmap_paddr_t    paddr = ptoa(pp);
+-
+-	if (isphysmem(paddr)) {
+-		vm_offset_t     vaddr = phystokv(paddr);
+-		InvalidatePoU_IcacheRegion(vaddr, PAGE_SIZE);
++	const uint64_t pa = ptoa_64(pp);
++	if (arm_physmap_span(pa) != 0
++#if defined(ARM_CORTEX_A53)
++	    || (arm_lpae_ttbcr() & ARM_LPAE_TTBCR_EAE)
++#endif
++	    ) {
++		invalidate_icache64(pa, PAGE_SIZE, TRUE);
+ 	}
+ }
+ 
+@@ -713,3 +708,15 @@
+ }
+ 
+ #endif  /* __ARM_COHERENT_IO__ */
++
++void
++flush_dcache(vm_offset_t address, unsigned length, boolean_t physical)
++{
++	flush_dcache64(address, length, physical);
++}
++
++void
++clean_dcache(vm_offset_t address, unsigned length, boolean_t physical)
++{
++	clean_dcache64(address, length, physical);
++}
+diff --git a/osfmk/arm/caches_asm.s b/osfmk/arm/caches_asm.s
+--- a/osfmk/arm/caches_asm.s
++++ b/osfmk/arm/caches_asm.s
+@@ -399,54 +399,4 @@
+ 	dsb
+ 	bx		lr
+ 
+-/*
+- *      void flush_dcache64(addr64_t addr, unsigned length, boolean_t phys)
+- */
+-        .text
+-        .align 2
+-        .globl EXT(flush_dcache64)
+-LEXT(flush_dcache64)
+-	mov	r1, r2
+-	mov	r2, r3
+-	LOAD_ADDR_PC(flush_dcache)
+-
+-/*
+- *      void clean_dcache64(addr64_t addr, unsigned length, boolean_t phys)
+- */
+-        .text
+-        .align 2
+-        .globl EXT(clean_dcache64)
+-LEXT(clean_dcache64)
+-	mov	r1, r2
+-	mov	r2, r3
+-	LOAD_ADDR_PC(clean_dcache)
+-
+-/*
+- *      void invalidate_icache(vm_offset_t va, unsigned length, boolean_t phys)
+- *      void invalidate_icache64(addr64_t va, unsigned length, boolean_t phys)
+- */
+-        .text
+-        .align 2
+-        .globl EXT(invalidate_icache64)
+-        .globl EXT(invalidate_icache)
+-LEXT(invalidate_icache64)
+-	mov	r1, r2
+-	mov	r2, r3
+-LEXT(invalidate_icache)
+-	cmp		r2, #0		// Is it physical?
+-	COND_EXTERN_BEQ(InvalidatePoU_IcacheRegion)
+-	LOAD_ADDR(r2, gPhysBase)
+-	ldr		r2, [r2]
+-	sub		r0, r0, r2
+-	LOAD_ADDR(r2, gVirtBase)
+-	ldr		r2, [r2]
+-	add		r0, r0, r2
+-	b		EXT(InvalidatePoU_IcacheRegion)
+-
+-
+-#include        "globals_asm.h"
+-
+-LOAD_ADDR_GEN_DEF(flush_dcache)
+-LOAD_ADDR_GEN_DEF(clean_dcache)
+-
+ /* vim: set ts=4: */
+diff --git a/osfmk/arm/loose_ends.c b/osfmk/arm/loose_ends.c
+--- a/osfmk/arm/loose_ends.c
++++ b/osfmk/arm/loose_ends.c
+@@ -60,57 +60,69 @@
+ extern int copyout_validate(uintptr_t, const user_addr_t, vm_size_t);
+ extern int copyio_user_validate(int, int, user_addr_t, vm_size_t);
+ extern int copyoutstr_prevalidate(const void *, user_addr_t, size_t);
++static int copy_validate_user(user_addr_t, vm_size_t, bool);
+ 
+ static inline bool
+ phys_range_in_direct_map(addr64_t start, vm_size_t bytes)
+ {
+-	return start >= gPhysBase && start - gPhysBase < mem_size &&
+-	       bytes <= mem_size - (start - gPhysBase);
++	vm_size_t span = arm_physmap_span(start);
++	return span != 0 && bytes <= span;
+ }
+ 
+ void
+ bcopy_phys(addr64_t src, addr64_t dst, vm_size_t bytes)
+ {
+-	unsigned int    src_index;
+-	unsigned int    dst_index;
+-	vm_offset_t     src_offset;
+-	vm_offset_t     dst_offset;
+-	unsigned int    cpu_num;
+-	unsigned int    wimg_bits_src, wimg_bits_dst;
+-	ppnum_t         pn_src = (src >> PAGE_SHIFT);
+-	ppnum_t         pn_dst = (dst >> PAGE_SHIFT);
+-
+-	wimg_bits_src = pmap_cache_attributes(pn_src);
+-	wimg_bits_dst = pmap_cache_attributes(pn_dst);
+-
+-	if (((wimg_bits_src & VM_WIMG_MASK) == VM_WIMG_DEFAULT) &&
+-	    ((wimg_bits_dst & VM_WIMG_MASK) == VM_WIMG_DEFAULT) &&
++	if (bytes == 0 || src == dst) {
++		return;
++	}
++
++	if ((pmap_cache_attributes(atop_64(src)) & VM_WIMG_MASK) == VM_WIMG_DEFAULT &&
++	    (pmap_cache_attributes(atop_64(dst)) & VM_WIMG_MASK) == VM_WIMG_DEFAULT &&
+ 	    phys_range_in_direct_map(src, bytes) && phys_range_in_direct_map(dst, bytes) &&
+ 	    mmu_kvtop_wpreflight(phystokv((pmap_paddr_t)dst))) {
+-		/* Fast path - dst is writable and both source and destination have default attributes */
+-		bcopy((char *)phystokv((pmap_paddr_t) src), (char *)phystokv((pmap_paddr_t) dst), bytes);
++		bcopy((char *)phystokv((pmap_paddr_t)src), (char *)phystokv((pmap_paddr_t)dst), bytes);
+ 		return;
+ 	}
+ 
+-	src_offset = src & PAGE_MASK;
+-	dst_offset = dst & PAGE_MASK;
+-
+-	if ((src_offset + bytes) > PAGE_SIZE || (dst_offset + bytes) > PAGE_SIZE) {
+-		panic("bcopy extends beyond copy windows");
+-	}
+-
+-	mp_disable_preemption();
+-	cpu_num = cpu_number();
+-	src_index = pmap_map_cpu_windows_copy(pn_src, VM_PROT_READ, wimg_bits_src);
+-	dst_index = pmap_map_cpu_windows_copy(pn_dst, VM_PROT_READ | VM_PROT_WRITE, wimg_bits_dst);
+-
+-	bcopy((char *)(pmap_cpu_windows_copy_addr(cpu_num, src_index) + src_offset),
+-	    (char *)(pmap_cpu_windows_copy_addr(cpu_num, dst_index) + dst_offset),
+-	    bytes);
+-
+-	pmap_unmap_cpu_windows_copy(src_index);
+-	pmap_unmap_cpu_windows_copy(dst_index);
+-	mp_enable_preemption();
++	const uint64_t distance = src < dst ? dst - src : src - dst;
++	const bool backwards = src < dst && distance < bytes;
++	if (backwards) {
++		src += bytes;
++		dst += bytes;
++	}
++	while (bytes != 0) {
++		vm_size_t src_span = backwards ? ((src - 1) & PAGE_MASK) + 1 : PAGE_SIZE - (src & PAGE_MASK);
++		vm_size_t dst_span = backwards ? ((dst - 1) & PAGE_MASK) + 1 : PAGE_SIZE - (dst & PAGE_MASK);
++		vm_size_t count = MIN(bytes, MIN(src_span, dst_span));
++		if (backwards) {
++			src -= count;
++			dst -= count;
++		}
++
++		ppnum_t src_page = atop_64(src);
++		ppnum_t dst_page = atop_64(dst);
++		mp_disable_preemption();
++		unsigned int cpu = cpu_number();
++		const bool same_page = src_page == dst_page;
++		// A shared window preserves the virtual overlap seen by bcopy.
++		unsigned int src_window = pmap_map_cpu_windows_copy(src_page,
++		    same_page ? VM_PROT_READ | VM_PROT_WRITE : VM_PROT_READ, pmap_cache_attributes(src_page));
++		unsigned int dst_window = same_page ? src_window :
++		    pmap_map_cpu_windows_copy(dst_page, VM_PROT_READ | VM_PROT_WRITE, pmap_cache_attributes(dst_page));
++		bcopy((void *)(pmap_cpu_windows_copy_addr(cpu, src_window) + (src & PAGE_MASK)),
++		    (void *)(pmap_cpu_windows_copy_addr(cpu, dst_window) + (dst & PAGE_MASK)), count);
++		if (!same_page) {
++			pmap_unmap_cpu_windows_copy(dst_window);
++		}
++		pmap_unmap_cpu_windows_copy(src_window);
++		mp_enable_preemption();
++
++		if (!backwards) {
++			src += count;
++			dst += count;
++		}
++		bytes -= count;
++	}
+ }
+ 
+ void
+@@ -564,31 +576,79 @@
+ copypv(addr64_t source, addr64_t sink, unsigned int size, int which)
+ {
+ 	kern_return_t   retval = KERN_SUCCESS;
+-	void            *from, *to;
+-	unsigned int    from_wimg_bits, to_wimg_bits;
+-
+-	from = CAST_DOWN(void *, source);
+-	to = CAST_DOWN(void *, sink);
+-
+-	if ((which & (cppvPsrc | cppvPsnk)) == 0) {     /* Make sure that only
+-		                                         * one is virtual */
+-		panic("copypv: no more than 1 parameter may be virtual");     /* Not allowed */
+-	}
+-	if (which & cppvPsrc) {
+-		from = (void *)phystokv((pmap_paddr_t)from);
+-	}
+-	if (which & cppvPsnk) {
+-		to = (void *)phystokv((pmap_paddr_t)to);
+-	}
+-
+-	if ((which & (cppvPsrc | cppvKmap)) == 0) {     /* Source is virtual in
+-		                                         * current map */
+-		retval = copyin((user_addr_t) from, to, size);
+-	} else if ((which & (cppvPsnk | cppvKmap)) == 0) { /* Sink is virtual in
+-		                                            * current map */
+-		retval = copyout(from, (user_addr_t) to, size);
+-	} else {                /* both addresses are physical or kernel map */
+-		bcopy(from, to, size);
++	unsigned int from_wimg_bits, to_wimg_bits;
++	const bool physical_source = (which & cppvPsrc) != 0;
++	const bool physical_sink = (which & cppvPsnk) != 0;
++	if (!physical_source && !physical_sink) {
++		panic("copypv: no more than 1 parameter may be virtual");
++	}
++
++	if ((!physical_source || phys_range_in_direct_map(source, size)) &&
++	    (!physical_sink || phys_range_in_direct_map(sink, size))) {
++		void *from = physical_source ? (void *)phystokv((pmap_paddr_t)source) : CAST_DOWN(void *, source);
++		void *to = physical_sink ? (void *)phystokv((pmap_paddr_t)sink) : CAST_DOWN(void *, sink);
++		if (!physical_source && !(which & cppvKmap)) {
++			retval = copyin((user_addr_t)from, to, size);
++		} else if (!physical_sink && !(which & cppvKmap)) {
++			retval = copyout(from, (user_addr_t)to, size);
++		} else {
++			bcopy(from, to, size);
++		}
++	} else if (physical_source && physical_sink) {
++		bcopy_phys(source, sink, size);
++	} else {
++		addr64_t pa = physical_source ? source : sink;
++		addr64_t virtual_address = physical_source ? sink : source;
++		const bool user = !(which & cppvKmap);
++		if (user && size != 0) {
++			retval = copy_validate_user((user_addr_t)virtual_address, size, true);
++			if (retval != KERN_SUCCESS) {
++				return retval;
++			}
++		}
++		// A pageable virtual operand must be accessed outside the per-CPU window.
++		uint8_t bounce[256];
++		for (unsigned int remaining = size; remaining != 0;) {
++			vm_offset_t offset = pa & PAGE_MASK;
++			vm_size_t count = MIN(remaining, MIN(PAGE_SIZE - offset, sizeof(bounce)));
++			if (!physical_source) {
++				if (user) {
++					retval = copyin((user_addr_t)virtual_address, bounce, count);
++					if (retval != KERN_SUCCESS) {
++						break;
++					}
++				} else {
++					bcopy(CAST_DOWN(void *, virtual_address), bounce, count);
++				}
++			}
++
++			ppnum_t page = atop_64(pa);
++			mp_disable_preemption();
++			unsigned int window = pmap_map_cpu_windows_copy(page,
++			    physical_source ? VM_PROT_READ : VM_PROT_READ | VM_PROT_WRITE,
++			    pmap_cache_attributes(page));
++			void *mapped = (void *)(pmap_cpu_windows_copy_addr(cpu_number(), window) + offset);
++			if (physical_source) {
++				bcopy(mapped, bounce, count);
++			} else {
++				bcopy(bounce, mapped, count);
++			}
++			pmap_unmap_cpu_windows_copy(window);
++			mp_enable_preemption();
++			if (physical_source) {
++				if (user) {
++					retval = copyout(bounce, (user_addr_t)virtual_address, count);
++					if (retval != KERN_SUCCESS) {
++						break;
++					}
++				} else {
++					bcopy(bounce, CAST_DOWN(void *, virtual_address), count);
++				}
++			}
++			pa += count;
++			virtual_address += count;
++			remaining -= count;
++		}
+ 	}
+ 
+ 	if (which & cppvFsrc) {

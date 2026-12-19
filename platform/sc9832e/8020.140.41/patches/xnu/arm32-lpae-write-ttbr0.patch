@@ -1,0 +1,903 @@
+diff --git a/osfmk/arm/arm_lpae.h b/osfmk/arm/arm_lpae.h
+index 4b06272..04626ff 100644
+--- a/osfmk/arm/arm_lpae.h
++++ b/osfmk/arm/arm_lpae.h
+@@ -28,6 +28,41 @@ typedef uint64_t arm_lpae_table_t[ARM_LPAE_TABLE_ENTRIES];
+ #define ARM_LPAE_TTBCR_T1SZ_SHIFT      16
+ #define ARM_LPAE_TTBCR_T1SZ_MASK       (ARM_LPAE_TTBCR_TXSZ_MASK << ARM_LPAE_TTBCR_T1SZ_SHIFT)
+ 
++#define ARM_LPAE_TTBR_ASID_SHIFT       48
++
++#if defined(__arm__)
++static inline uint32_t
++arm_lpae_ttbcr(void)
++{
++	uint32_t ttbcr;
++	__asm__ volatile("mrc p15, 0, %0, c2, c0, 2" : "=r"(ttbcr));
++	return ttbcr;
++}
++
++// A1 is clear: TTBR0 supplies the ASID for both translation tables.
++static inline uint64_t
++arm_lpae_ttbr0_value(uint64_t root, uint8_t asid)
++{
++	return root | ((uint64_t)asid << ARM_LPAE_TTBR_ASID_SHIFT);
++}
++
++static inline uint64_t
++arm_lpae_read_ttbr0(void)
++{
++	uint32_t low, high;
++	__asm__ volatile("mrrc p15, 0, %0, %1, c2" : "=r"(low), "=r"(high) :: "memory");
++	return ((uint64_t)high << 32) | low;
++}
++
++static inline void
++arm_lpae_write_ttbr0(uint64_t root, uint8_t asid)
++{
++	uint64_t ttbr = arm_lpae_ttbr0_value(root, asid);
++	__asm__ volatile("dsb ish\n\tmcrr p15, 0, %0, %1, c2\n\tisb"
++	    :: "r"((uint32_t)ttbr), "r"((uint32_t)(ttbr >> 32)) : "memory");
++}
++#endif
++
+ typedef const uint64_t *(*arm_lpae_table_lookup_t)(uint64_t, void *);
+ 
+ // The caller supplies the selected root, its register number, and TTBCR. The pmap lock
+diff --git a/osfmk/arm/pmap.c b/osfmk/arm/pmap.c
+index a67149e..11652ea 100644
+--- a/osfmk/arm/pmap.c
++++ b/osfmk/arm/pmap.c
+@@ -4498,6 +4498,24 @@ pmap_switch_user(thread_t thread, vm_map_t new_map)
+ 
+ }
+ 
++#if defined(__arm__)
++// The empty root covers any TTBR0 split without aliasing privileged TTBR1 mappings.
++static const arm_lpae_table_t pmap_lpae_empty_user_root
++__attribute__((aligned(ARM_LPAE_PAGE_BYTES))) = { 0 };
++
++uint32_t
++pmap_arm32_ttbr0_for_pmap(pmap_t pmap)
++{
++	if (arm_lpae_ttbcr() & ARM_LPAE_TTBCR_EAE) {
++		if (pmap == kernel_pmap) {
++			return ml_static_vtop((vm_offset_t)pmap_lpae_empty_user_root);
++		}
++		return (uint32_t)pmap->ttep;
++	}
++	return (uint32_t)pmap->ttep | TTBR_SETUP;
++}
++#endif
++
+ void
+ pmap_set_pmap(
+ 	pmap_t pmap,
+@@ -4508,7 +4526,7 @@ pmap_set_pmap(
+ {
+ 	pmap_switch(pmap);
+ #if __ARM_USER_PROTECT__
+-	thread->machine.uptw_ttb = ((unsigned int) pmap->ttep) | TTBR_SETUP;
++	thread->machine.uptw_ttb = pmap_arm32_ttbr0_for_pmap(pmap);
+ 	thread->machine.asid = pmap->hw_asid;
+ #endif
+ }
+@@ -4529,6 +4547,9 @@ pmap_user_ttb_is_clear(void)
+ #if (__ARM_VMSA__ > 7)
+ 	return get_mmu_ttb() == (invalid_ttep & TTBR_BADDR_MASK);
+ #else
++	if (arm_lpae_ttbcr() & ARM_LPAE_TTBCR_EAE) {
++		return arm_lpae_read_ttbr0() == arm_lpae_ttbr0_value(pmap_arm32_ttbr0_for_pmap(kernel_pmap), 0);
++	}
+ 	return get_mmu_ttb() == kernel_pmap->ttep;
+ #endif
+ }
+@@ -6802,8 +6823,7 @@ pmap_vtophys_wide(pmap_t pmap, addr64_t va)
+ 	}
+ 
+ #if defined(__arm__) && defined(ARM_CORTEX_A53)
+-	uint32_t ttbcr;
+-	__asm__ volatile("mrc p15, 0, %0, c2, c0, 2" : "=r"(ttbcr));
++	uint32_t ttbcr = arm_lpae_ttbcr();
+ 	if (ttbcr & ARM_LPAE_TTBCR_EAE) {
+ 		bool upper = pmap == kernel_pmap && (ttbcr & (ARM_LPAE_TTBCR_T1SZ_MASK | ARM_LPAE_TTBCR_TXSZ_MASK));
+ 		const uint64_t *root = __builtin_assume_aligned(pmap->tte, sizeof(uint64_t));
+@@ -7930,7 +7950,9 @@ pmap_switch_user_ttb(pmap_t pmap, pmap_cpu_data_t *cpu_data_ptr)
+ 	}
+ 
+ #if     MACH_ASSERT && __ARM_USER_PROTECT__
+-	{
++	if (arm_lpae_ttbcr() & ARM_LPAE_TTBCR_EAE) {
++		assert(pmap_user_ttb_is_clear());
++	} else {
+ 		unsigned int ttbr0_val, ttbr1_val;
+ 		__asm__ volatile ("mrc p15,0,%0,c2,c0,0\n" : "=r"(ttbr0_val));
+ 		__asm__ volatile ("mrc p15,0,%0,c2,c0,1\n" : "=r"(ttbr1_val));
+@@ -7943,8 +7965,12 @@ pmap_switch_user_ttb(pmap_t pmap, pmap_cpu_data_t *cpu_data_ptr)
+ 	}
+ #endif
+ #if !__ARM_USER_PROTECT__
+-	set_mmu_ttb(pmap->ttep);
+-	set_context_id(pmap->hw_asid);
++	if (arm_lpae_ttbcr() & ARM_LPAE_TTBCR_EAE) {
++		arm_lpae_write_ttbr0(pmap_arm32_ttbr0_for_pmap(pmap), (uint8_t)pmap->hw_asid);
++	} else {
++		set_mmu_ttb(pmap->ttep);
++		set_context_id(pmap->hw_asid);
++	}
+ #endif
+ 
+ #else /* (__ARM_VMSA__ == 7) */
+@@ -7982,7 +8008,11 @@ pmap_clear_user_ttb_internal(void)
+ #if (__ARM_VMSA__ > 7)
+ 	set_mmu_ttb(invalid_ttep & TTBR_BADDR_MASK);
+ #else
+-	set_mmu_ttb(kernel_pmap->ttep);
++	if (arm_lpae_ttbcr() & ARM_LPAE_TTBCR_EAE) {
++		arm_lpae_write_ttbr0(pmap_arm32_ttbr0_for_pmap(kernel_pmap), 0);
++	} else {
++		set_mmu_ttb(kernel_pmap->ttep);
++	}
+ #endif
+ }
+ 
+diff --git a/osfmk/arm/pmap.h b/osfmk/arm/pmap.h
+index b98de11..a4baa0a 100644
+--- a/osfmk/arm/pmap.h
++++ b/osfmk/arm/pmap.h
+@@ -318,6 +318,7 @@ extern pmap_paddr_t mmu_uvtop(vm_offset_t va);
+ #if defined(__arm__)
+ extern uint64_t mmu_kvtop64(vm_offset_t va);
+ extern uint64_t mmu_uvtop64(vm_offset_t va);
++extern uint32_t pmap_arm32_ttbr0_for_pmap(pmap_t pmap);
+ #endif
+ 
+ #if (__ARM_VMSA__ <= 7)
+diff --git a/osfmk/arm/pcb.c b/osfmk/arm/pcb.c
+index 8df818d..72a7bd4 100644
+--- a/osfmk/arm/pcb.c
++++ b/osfmk/arm/pcb.c
+@@ -173,9 +173,9 @@ machine_thread_create(thread_t thread, task_t task, bool first_thread)
+ 	{
+ 		struct pmap *new_pmap = vm_map_pmap(task->map);
+ 
+-		thread->machine.kptw_ttb = ((unsigned int) kernel_pmap->ttep) | TTBR_SETUP;
++		thread->machine.kptw_ttb = pmap_arm32_ttbr0_for_pmap(kernel_pmap);
+ 		thread->machine.asid = new_pmap->hw_asid;
+-		thread->machine.uptw_ttb = ((unsigned int) new_pmap->ttep) | TTBR_SETUP;
++		thread->machine.uptw_ttb = pmap_arm32_ttbr0_for_pmap(new_pmap);
+ 	}
+ #else
+ 	(void)task;
+diff --git a/osfmk/arm/machine_routines.c b/osfmk/arm/machine_routines.c
+index 7e9c5ea..2a85151 100644
+--- a/osfmk/arm/machine_routines.c
++++ b/osfmk/arm/machine_routines.c
+@@ -34,6 +34,7 @@
+ #include <arm/cpu_data.h>
+ #include <arm/cpu_data_internal.h>
+ #include <arm/machine_routines.h>
++#include <arm/arm_lpae.h>
+ #include <arm/misc_protos.h>
+ #include <arm/rtclock.h>
+ #include <arm/caches_internal.h>
+@@ -1228,6 +1229,14 @@ current_thread(void)
+ uintptr_t
+ arm_user_protect_begin(thread_t thread)
+ {
++	if (arm_lpae_ttbcr() & ARM_LPAE_TTBCR_EAE) {
++		if (arm_lpae_read_ttbr0() == arm_lpae_ttbr0_value(thread->machine.kptw_ttb, 0)) {
++			return 0;
++		}
++		arm_lpae_write_ttbr0(thread->machine.kptw_ttb, 0);
++		// The token records whether to restore the thread's current user root.
++		return 1;
++	}
+ 	uintptr_t   ttbr0, asid = 0;            //  kernel asid
+ 
+ 	ttbr0 = __builtin_arm_mrc(15, 0, 2, 0, 0);      // Get TTBR0
+@@ -1242,6 +1251,15 @@ arm_user_protect_begin(thread_t thread)
+ void
+ arm_user_protect_end(thread_t thread, uintptr_t ttbr0, boolean_t disable_interrupts)
+ {
++	if (arm_lpae_ttbcr() & ARM_LPAE_TTBCR_EAE) {
++		if (ttbr0 != 0 && thread->machine.uptw_ttb != thread->machine.kptw_ttb) {
++			if (disable_interrupts) {
++				__asm__ volatile("cpsid if" ::: "memory");
++			}
++			arm_lpae_write_ttbr0(thread->machine.uptw_ttb, (uint8_t)thread->machine.asid);
++		}
++		return;
++	}
+ 	if ((ttbr0 != thread->machine.kptw_ttb) && (thread->machine.uptw_ttb != thread->machine.kptw_ttb)) {
+ 		if (disable_interrupts) {
+ 			__asm__ volatile ("cpsid if" ::: "memory"); // Disable FIQ/IRQ
+diff --git a/osfmk/arm/locore.s b/osfmk/arm/locore.s
+index b0d0ad0..d7f0b54 100644
+--- a/osfmk/arm/locore.s
++++ b/osfmk/arm/locore.s
+@@ -65,6 +65,68 @@
+ #include "assym.s"
+ #include "dwarf_unwind.h"
+ 
++#if __ARM_USER_PROTECT__ && defined(ARM_CORTEX_A53)
++// A1=0 pairs the user ASID with TTBR0. Exception handlers have already
++// saved r12. r10/r11 carry the previous TTBR0 through nested exceptions.
++.macro ARM_LPAE_BRANCH_IF_SHORT scratch
++	mrc	p15, 0, \scratch, c2, c0, 2
++	tst	\scratch, #(1 << 31)
++	beq	98f
++.endm
++
++.macro ARM_LPAE_WRITE_EXCEPTION_TTBR0 low, high
++	dsb	ish
++	mcrr	p15, 0, \low, \high, c2
++	isb
++	b	99f
++.endm
++
++.macro ARM_LPAE_EXCEPTION_KERNEL scratch
++	ARM_LPAE_BRANCH_IF_SHORT \scratch
++	ldr	\scratch, [r9, ACT_KPTW_TTB]
++	mov	r12, #0
++	ARM_LPAE_WRITE_EXCEPTION_TTBR0 \scratch, r12
++98:
++.endm
++
++.macro ARM_LPAE_EXCEPTION_USER low, high
++	ARM_LPAE_BRANCH_IF_SHORT \low
++	ldr	\low, [r9, ACT_UPTW_TTB]
++	ldrb	\high, [r9, ACT_ASID]
++	lsl	\high, \high, #16
++	ARM_LPAE_WRITE_EXCEPTION_TTBR0 \low, \high
++98:
++.endm
++
++.macro ARM_LPAE_EXCEPTION_ENTER scratch
++	ARM_LPAE_BRANCH_IF_SHORT \scratch
++	mrrc	p15, 0, r10, r11, c2
++	ldr	\scratch, [r9, ACT_KPTW_TTB]
++	mov	r12, #0
++	ARM_LPAE_WRITE_EXCEPTION_TTBR0 \scratch, r12
++98:
++.endm
++
++.macro ARM_LPAE_EXCEPTION_RESTORE_USER scratch
++	ARM_LPAE_BRANCH_IF_SHORT \scratch
++	ldr	\scratch, [r9, ACT_KPTW_TTB]
++	cmp	r10, \scratch
++	cmpeq	r11, #0
++	beq	99f
++	ldr	r10, [r9, ACT_UPTW_TTB]
++	ldrb	r11, [r9, ACT_ASID]
++	lsl	r11, r11, #16
++	ARM_LPAE_WRITE_EXCEPTION_TTBR0 r10, r11
++98:
++.endm
++
++.macro ARM_LPAE_EXCEPTION_RESTORE_RAW scratch
++	ARM_LPAE_BRANCH_IF_SHORT \scratch
++	ARM_LPAE_WRITE_EXCEPTION_TTBR0 r10, r11
++98:
++.endm
++#endif
++
+ #define TRACE_SYSCALL 0
+ 
+ /*
+@@ -349,11 +411,15 @@ IF_USERMODE_EXCEPTION undef
+ 	mrc		p15, 0, r9, c13, c0, 4				// Read TPIDRPRW
+ 	ldr		sp, [r9, TH_KSTACKPTR]				// Load kernel stack
+ #if __ARM_USER_PROTECT__
++#if defined(ARM_CORTEX_A53)
++	ARM_LPAE_EXCEPTION_KERNEL r3
++#endif
+ 	ldr		r3, [r9, ACT_KPTW_TTB]				// Load kernel ttb
+ 	mcr		p15, 0, r3, c2, c0, 0				// Set TTBR0
+ 	mov		r3, #0								// Load kernel asid
+ 	mcr		p15, 0, r3, c13, c0, 1				// Set CONTEXTIDR
+ 	isb
++99:
+ #endif
+ 
+ 	mvn		r0, #0
+@@ -406,7 +472,7 @@ ELSE_IF_KERNELMODE_EXCEPTION undef
+ 	mrs		r4, lr_und
+ 	str		r4, [sp, SS_PC]						// Save complete
+ 	mrs		r4, spsr_und
+-	str		r4, [sp, SS_CPSR]	
++	str		r4, [sp, SS_CPSR]
+ 
+ 	mov		ip, sp
+ 
+@@ -446,6 +512,9 @@ ELSE_IF_KERNELMODE_EXCEPTION undef
+ 	mov     r1, #0                              // Clear the facility context argument
+ #endif
+ #if __ARM_USER_PROTECT__
++#if defined(ARM_CORTEX_A53)
++	ARM_LPAE_EXCEPTION_ENTER r3
++#endif
+ 	mrc		p15, 0, r10, c2, c0, 0				// Get TTBR0
+ 	ldr		r3, [r9, ACT_KPTW_TTB]				// Load kernel ttb
+ 	cmp		r3, r10
+@@ -456,6 +525,7 @@ ELSE_IF_KERNELMODE_EXCEPTION undef
+ 	mov		r3, #0								// Load kernel asid
+ 	mcr		p15, 0, r3, c13, c0, 1				// Set CONTEXTIDR
+ 	isb
++99:
+ #endif
+ 	mov		r0, sp								// Argument
+ 
+@@ -465,6 +535,9 @@ ELSE_IF_KERNELMODE_EXCEPTION undef
+ 
+ #if __ARM_USER_PROTECT__
+ 	mrc		p15, 0, r9, c13, c0, 4              // Read TPIDRPRW
++#if defined(ARM_CORTEX_A53)
++	ARM_LPAE_EXCEPTION_RESTORE_USER r0
++#endif
+ 	ldr		r0, [r9, ACT_KPTW_TTB]              // Load kernel ttb
+ 	cmp		r10, r0
+ 	beq		1f
+@@ -476,6 +549,7 @@ ELSE_IF_KERNELMODE_EXCEPTION undef
+ 1:
+ 	mcr		p15, 0, r11, c13, c0, 1             // set CONTEXTIDR
+ 	isb
++99:
+ #endif
+ 	b		load_and_go_sys
+ 
+@@ -519,6 +593,11 @@ swi_from_kernel:
+ 	blx		EXT(panic)
+ 	b		.
+ 
++	.align  2
++L_kernel_swi_panic_str:
++	.asciz  "fleh_swi: took SWI from kernel mode\n"
++	.align	2
++
+ swi_from_user:
+ 	mrc		p15, 0, sp, c13, c0, 4				// Read TPIDRPRW
+ 	add		sp, sp, ACT_PCBDATA					// Get User PCB
+@@ -549,11 +628,15 @@ swi_from_user:
+ 	fmxr		fpscr, r4					// And shove it into FPSCR
+ #endif
+ #if __ARM_USER_PROTECT__
++#if defined(ARM_CORTEX_A53)
++	ARM_LPAE_EXCEPTION_KERNEL r3
++#endif
+ 	ldr		r3, [r9, ACT_KPTW_TTB]				// Load kernel ttb
+ 	mcr		p15, 0, r3, c2, c0, 0				// Set TTBR0
+ 	mov		r3, #0								// Load kernel asid
+ 	mcr		p15, 0, r3, c13, c0, 1				// Set CONTEXTIDR
+ 	isb
++99:
+ #endif
+ 
+ 	mvn		r0, #0
+@@ -708,23 +791,31 @@ icache_invalidate_trap:
+ 	bhi		cache_trap_error
+-	adr		r11, cache_trap_jmp	
++	adr		r11, cache_trap_jmp
+ 	ldr		r6,  [r9, TH_RECOVER]				// Save existing recovery routine
+-	str		r11, [r9, TH_RECOVER] 
++	str		r11, [r9, TH_RECOVER]
+ #if __ARM_USER_PROTECT__
++#if defined(ARM_CORTEX_A53)
++	ARM_LPAE_EXCEPTION_USER r5, r12
++#endif
+ 	ldr     r5, [r9, ACT_UPTW_TTB]				// Load thread ttb
+ 	mcr		p15, 0, r5, c2, c0, 0				// Set TTBR0
+ 	ldr     r5, [r9, ACT_ASID]					// Load thread asid
+ 	mcr		p15, 0, r5, c13, c0, 1				// Set CONTEXTIDR
+ 	dsb		ish
+ 	isb
++99:
+ #endif
+ 	bl		EXT(InvalidatePoU_IcacheRegion)
+ 	mrc		p15, 0, r9, c13, c0, 4				// Reload r9 from TPIDRPRW
+ #if __ARM_USER_PROTECT__
++#if defined(ARM_CORTEX_A53)
++	ARM_LPAE_EXCEPTION_KERNEL r4
++#endif
+ 	ldr		r4, [r9, ACT_KPTW_TTB]				// Load kernel ttb
+ 	mcr		p15, 0, r4, c2, c0, 0				// Set TTBR0
+ 	mov		r4, #0								// Load kernel asid
+ 	mcr		p15, 0, r4, c13, c0, 1				// Set CONTEXTIDR
+ 	isb
++99:
+ #endif
+ 	str		r6, [r9, TH_RECOVER]
+ 	bl		EXT(thread_exception_return)
+@@ -737,22 +828,30 @@ dcache_flush_trap:
+ 	bhi		cache_trap_error
+-	adr		r11, cache_trap_jmp	
++	adr		r11, cache_trap_jmp
+ 	ldr		r4,  [r9, TH_RECOVER]				// Save existing recovery routine
+-	str		r11, [r9, TH_RECOVER] 
++	str		r11, [r9, TH_RECOVER]
+ #if __ARM_USER_PROTECT__
++#if defined(ARM_CORTEX_A53)
++	ARM_LPAE_EXCEPTION_USER r6, r5
++#endif
+ 	ldr     r6, [r9, ACT_UPTW_TTB]              // Load thread ttb
+ 	mcr		p15, 0, r6, c2, c0, 0				// Set TTBR0
+ 	ldr     r5, [r9, ACT_ASID]					// Load thread asid
+ 	mcr		p15, 0, r5, c13, c0, 1				// Set CONTEXTIDR
+ 	isb
++99:
+ #endif
+ 	bl		EXT(flush_dcache_syscall)
+ 	mrc		p15, 0, r9, c13, c0, 4				// Reload r9 from TPIDRPRW
+ #if __ARM_USER_PROTECT__
++#if defined(ARM_CORTEX_A53)
++	ARM_LPAE_EXCEPTION_KERNEL r5
++#endif
+ 	ldr		r5, [r9, ACT_KPTW_TTB]				// Load kernel ttb
+ 	mcr		p15, 0, r5, c2, c0, 0				// Set TTBR0
+ 	mov		r5, #0								// Load kernel asid
+ 	mcr		p15, 0, r5, c13, c0, 1				// Set CONTEXTIDR
+ 	isb
++99:
+ #endif
+ 	str		r4, [r9, TH_RECOVER]
+ 	bl		EXT(thread_exception_return)
+@@ -774,11 +873,15 @@ thread_get_cthread_trap:
+ cache_trap_jmp:
+ #if __ARM_USER_PROTECT__
+ 	mrc		p15, 0, r9, c13, c0, 4				// Reload r9 from TPIDRPRW
++#if defined(ARM_CORTEX_A53)
++	ARM_LPAE_EXCEPTION_KERNEL r5
++#endif
+ 	ldr		r5, [r9, ACT_KPTW_TTB]				// Load kernel ttb
+ 	mcr		p15, 0, r5, c2, c0, 0				// Set TTBR0
+ 	mov		r5, #0								// Load kernel asid
+ 	mcr		p15, 0, r5, c13, c0, 1				// Set CONTEXTIDR
+ 	isb
++99:
+ #endif
+ 	mrc		p15, 0, r3, c6, c0 					// Read Fault Address
+ cache_trap_error:
+@@ -814,10 +917,6 @@ fleh_swi_trap_tb:
+ 	nop
+ 	movs	pc, lr								// Return to user
+ 
+-	.align  2
+-L_kernel_swi_panic_str:
+-	.asciz  "fleh_swi: took SWI from kernel mode\n"
+-	.align	2
+ 
+ /*
+  * First Level Exception Handler for Prefetching Abort.
+@@ -862,11 +961,15 @@ IF_USERMODE_EXCEPTION prefabt
+ 	fmxr		fpscr, r3					// And shove it into FPSCR
+ #endif
+ #if __ARM_USER_PROTECT__
++#if defined(ARM_CORTEX_A53)
++	ARM_LPAE_EXCEPTION_KERNEL r3
++#endif
+ 	ldr		r3, [r9, ACT_KPTW_TTB]				// Load kernel ttb
+ 	mcr		p15, 0, r3, c2, c0, 0				// Set TTBR0
+ 	mov		r3, #0								// Load kernel asid
+ 	mcr		p15, 0, r3, c13, c0, 1				// Set CONTEXTIDR
+ 	isb
++99:
+ #endif
+ 
+ 	mvn		r0, #0
+@@ -915,6 +1018,9 @@ UNWIND_PROLOGUE
+ 	fmxr		fpscr, r4					// And shove it into FPSCR
+ #endif
+ #if __ARM_USER_PROTECT__
++#if defined(ARM_CORTEX_A53)
++	ARM_LPAE_EXCEPTION_ENTER r3
++#endif
+ 	mrc		p15, 0, r10, c2, c0, 0				// Get TTBR0
+ 	ldr		r3, [r9, ACT_KPTW_TTB]				// Load kernel ttb
+ 	cmp		r3, r10
+@@ -925,6 +1031,7 @@ UNWIND_PROLOGUE
+ 	mov		r3, #0								// Load kernel asid
+ 	mcr		p15, 0, r3, c13, c0, 1				// Set CONTEXTIDR
+ 	isb
++99:
+ #endif
+ 
+ 	mrs		r4, lr_abt
+@@ -936,7 +1043,7 @@ UNWIND_PROLOGUE
+ 	str		r5, [sp, SS_STATUS]					// Save fault status register to pcb
+ 
+ 	mrs		r4, spsr_abt
+-	str		r4, [sp, SS_CPSR]	
++	str		r4, [sp, SS_CPSR]
+ 
+ 	mov		r0, sp
+ 	ALIGN_STACK r1, r2
+@@ -950,6 +1057,9 @@ UNWIND_DIRECTIVES
+ 
+ 	mrc		p15, 0, r9, c13, c0, 4				// Read TPIDRPRW
+ #if __ARM_USER_PROTECT__
++#if defined(ARM_CORTEX_A53)
++	ARM_LPAE_EXCEPTION_RESTORE_USER r0
++#endif
+ 	ldr		r0, [r9, ACT_KPTW_TTB]              // Load kernel ttb
+ 	cmp		r10, r0
+ 	beq		1f
+@@ -961,6 +1071,7 @@ UNWIND_DIRECTIVES
+ 1:
+ 	mcr		p15, 0, r11, c13, c0, 1             // set CONTEXTIDR
+ 	isb
++99:
+ #endif
+ 
+ 	b		load_and_go_sys
+@@ -1011,11 +1122,15 @@ IF_USERMODE_EXCEPTION dataabt
+ 	fmxr		fpscr, r3					// And shove it into FPSCR
+ #endif
+ #if __ARM_USER_PROTECT__
++#if defined(ARM_CORTEX_A53)
++	ARM_LPAE_EXCEPTION_KERNEL r3
++#endif
+ 	ldr		r3, [r9, ACT_KPTW_TTB]				// Load kernel ttb
+ 	mcr		p15, 0, r3, c2, c0, 0				// Set TTBR0
+ 	mov		r3, #0								// Load kernel asid
+ 	mcr		p15, 0, r3, c13, c0, 1				// Set CONTEXTIDR
+ 	isb
++99:
+ #endif
+ 
+ 	mvn		r0, #0
+@@ -1067,9 +1182,12 @@ UNWIND_PROLOGUE
+ 	mrs		r4, lr_abt
+ 	str		r4, [sp, SS_PC]
+ 	mrs		r4, spsr_abt
+-	str		r4, [sp, SS_CPSR]	
++	str		r4, [sp, SS_CPSR]
+ 
+ #if __ARM_USER_PROTECT__
++#if defined(ARM_CORTEX_A53)
++	ARM_LPAE_EXCEPTION_ENTER r3
++#endif
+ 	mrc		p15, 0, r10, c2, c0, 0				// Get TTBR0
+ 	ldr		r3, [r9, ACT_KPTW_TTB]				// Load kernel ttb
+ 	cmp		r3, r10
+@@ -1080,6 +1198,7 @@ UNWIND_PROLOGUE
+ 	mov		r3, #0								// Load kernel asid
+ 	mcr		p15, 0, r3, c13, c0, 1				// Set CONTEXTIDR
+ 	isb
++99:
+ #endif
+ 	mrc		p15, 0, r5, c5, c0					// Read Fault Status
+ 	mrc		p15, 0, r6, c6, c0					// Read Fault Address
+@@ -1097,6 +1216,9 @@ UNWIND_DIRECTIVES
+ 
+ 	mrc		p15, 0, r9, c13, c0, 4				// Read TPIDRPRW
+ #if __ARM_USER_PROTECT__
++#if defined(ARM_CORTEX_A53)
++	ARM_LPAE_EXCEPTION_RESTORE_USER r0
++#endif
+ 	ldr		r0, [r9, ACT_KPTW_TTB]              // Load kernel ttb
+ 	cmp		r10, r0
+ 	beq		1f
+@@ -1108,9 +1230,10 @@ UNWIND_DIRECTIVES
+ 1:
+ 	mcr		p15, 0, r11, c13, c0, 1             // set CONTEXTIDR
+ 	isb
++99:
+ #endif
+ 
+-load_and_go_sys:	
++load_and_go_sys:
+ 	mrc		p15, 0, r9, c13, c0, 4				// Read TPIDRPRW
+ 
+ 	ldr		r4, [sp, SS_CPSR]					// Load saved cpsr
+@@ -1126,6 +1249,9 @@ load_and_go_sys:
+ 	ands	r5, r5, AST_URGENT					// Get the requests we do honor
+ 	beq		lags1								// Branch if no ASTs
+ #if __ARM_USER_PROTECT__
++#if defined(ARM_CORTEX_A53)
++	ARM_LPAE_EXCEPTION_ENTER r3
++#endif
+ 	mrc		p15, 0, r10, c2, c0, 0				// Get TTBR0
+ 	ldr		r3, [r9, ACT_KPTW_TTB]				// Load kernel ttb
+ 	cmp		r3, r10
+@@ -1136,6 +1262,7 @@ load_and_go_sys:
+ 	mov		r3, #0								// Load kernel asid
+ 	mcr		p15, 0, r3, c13, c0, 1				// Set CONTEXTIDR
+ 	isb
++99:
+ #endif
+ 	ldr		lr, [sp, SS_LR]							// Restore the link register
+ 	stmfd		sp!, {r7, lr}							// Push a fake frame
+@@ -1148,6 +1275,9 @@ load_and_go_sys:
+ 	mrc		p15, 0, r9, c13, c0, 4				// Reload r9 from TPIDRPRW
+ 	ldr		r8, [r9, ACT_CPUDATAP]				// Get current cpu
+ #if __ARM_USER_PROTECT__
++#if defined(ARM_CORTEX_A53)
++	ARM_LPAE_EXCEPTION_RESTORE_USER r0
++#endif
+ 	ldr		r0, [r9, ACT_KPTW_TTB]              // Load kernel ttb
+ 	cmp		r10, r0
+ 	beq		1f
+@@ -1159,6 +1289,7 @@ load_and_go_sys:
+ 1:
+ 	mcr		p15, 0, r11, c13, c0, 1             // set CONTEXTIDR
+ 	isb
++99:
+ #endif
+ lags1:
+ 	ldr		lr, [sp, SS_LR]
+@@ -1250,11 +1381,15 @@ fleh_irq_user:
+ 	fmxr		fpscr, r4					// And shove it into FPSCR
+ #endif
+ #if __ARM_USER_PROTECT__
++#if defined(ARM_CORTEX_A53)
++	ARM_LPAE_EXCEPTION_KERNEL r3
++#endif
+ 	ldr		r3, [r9, ACT_KPTW_TTB]				// Load kernel ttb
+ 	mcr		p15, 0, r3, c2, c0, 0				// Set TTBR0
+ 	mov		r3, #0								// Load kernel asid
+ 	mcr		p15, 0, r3, c13, c0, 1				// Set CONTEXTIDR
+ 	isb
++99:
+ #endif
+ #if	!CONFIG_SKIP_PRECISE_USER_KERNEL_TIME
+ 	bl		EXT(timer_state_event_user_to_kernel)
+@@ -1295,6 +1430,9 @@ fleh_irq_kernel:
+ 	fmxr		fpscr, r4					// And shove it into FPSCR
+ #endif
+ #if __ARM_USER_PROTECT__
++#if defined(ARM_CORTEX_A53)
++	ARM_LPAE_EXCEPTION_ENTER r3
++#endif
+ 	mrc		p15, 0, r10, c2, c0, 0				// Get TTBR0
+ 	ldr		r3, [r9, ACT_KPTW_TTB]				// Load kernel ttb
+ 	mcr		p15, 0, r3, c2, c0, 0				// Set TTBR0
+@@ -1302,6 +1440,7 @@ fleh_irq_kernel:
+ 	mov		r3, #0								// Load kernel asid
+ 	mcr		p15, 0, r3, c13, c0, 1				// Set CONTEXTIDR
+ 	isb
++99:
+ #endif
+ 	mov		r5, sp								// Saved context in r5
+ 
+@@ -1386,6 +1525,9 @@ return_from_irq:
+ 	beq     load_and_go_user                    // ...and return
+ 
+ #if __ARM_USER_PROTECT__
++#if defined(ARM_CORTEX_A53)
++	ARM_LPAE_EXCEPTION_RESTORE_USER r0
++#endif
+ 	ldr		r0, [r9, ACT_KPTW_TTB]              // Load kernel ttb
+ 	cmp		r10, r0
+ 	beq		1f
+@@ -1397,6 +1539,7 @@ return_from_irq:
+ 1:
+ 	mcr		p15, 0, r11, c13, c0, 1             // set CONTEXTIDR
+ 	isb
++99:
+ #endif
+ 	b       load_and_go_sys
+ 
+@@ -1451,11 +1594,15 @@ fleh_decirq_user:
+ 	fmxr		fpscr, r4					// And shove it into FPSCR
+ #endif
+ #if __ARM_USER_PROTECT__
++#if defined(ARM_CORTEX_A53)
++	ARM_LPAE_EXCEPTION_KERNEL r3
++#endif
+ 	ldr		r3, [r9, ACT_KPTW_TTB]				// Load kernel ttb
+ 	mcr		p15, 0, r3, c2, c0, 0				// Set TTBR0
+ 	mov		r3, #0								// Load kernel asid
+ 	mcr		p15, 0, r3, c13, c0, 1				// Set CONTEXTIDR
+ 	isb
++99:
+ #endif
+ #if	!CONFIG_SKIP_PRECISE_USER_KERNEL_TIME
+ 	bl		EXT(timer_state_event_user_to_kernel)
+@@ -1496,6 +1643,9 @@ fleh_decirq_kernel:
+ 	fmxr		fpscr, r4					// And shove it into FPSCR
+ #endif
+ #if __ARM_USER_PROTECT__
++#if defined(ARM_CORTEX_A53)
++	ARM_LPAE_EXCEPTION_ENTER r3
++#endif
+ 	mrc		p15, 0, r10, c2, c0, 0				// Get TTBR0
+ 	ldr		r3, [r9, ACT_KPTW_TTB]				// Load kernel ttb
+ 	mcr		p15, 0, r3, c2, c0, 0				// Set TTBR0
+@@ -1503,6 +1653,7 @@ fleh_decirq_kernel:
+ 	mov		r3, #0								// Load kernel asid
+ 	mcr		p15, 0, r3, c13, c0, 1				// Set CONTEXTIDR
+ 	isb
++99:
+ #endif
+ 	mov		r5, sp								// Saved context in r5
+ 
+@@ -1625,6 +1776,9 @@ LEXT(fleh_dec)
+ 	fmxr		fpscr, r4					// And shove it into FPSCR
+ #endif
+ #if __ARM_USER_PROTECT__
++#if defined(ARM_CORTEX_A53)
++	ARM_LPAE_EXCEPTION_ENTER r3
++#endif
+ 	mrc		p15, 0, r10, c2, c0, 0				// Get TTBR0
+ 	ldr		r3, [r9, ACT_KPTW_TTB]				// Load kernel ttb
+ 	mcr		p15, 0, r3, c2, c0, 0				// Set TTBR0
+@@ -1632,7 +1786,9 @@ LEXT(fleh_dec)
+ 	mov		r3, #0								// Load kernel asid
+ 	mcr		p15, 0, r3, c13, c0, 1				// Set CONTEXTIDR
+ 	isb
++99:
+ #endif
++	ldr		r4, [r5, SS_CPSR]
+ 	mov		r0, #1								// Mark this as coming from user context
+ 	b		4f
+ 
+@@ -1661,6 +1817,9 @@ LEXT(fleh_dec)
+ 	fmxr		fpscr, r4					// And shove it into FPSCR
+ #endif
+ #if __ARM_USER_PROTECT__
++#if defined(ARM_CORTEX_A53)
++	ARM_LPAE_EXCEPTION_ENTER r3
++#endif
+ 	mrc		p15, 0, r10, c2, c0, 0				// Get TTBR0
+ 	ldr		r3, [r9, ACT_KPTW_TTB]				// Load kernel ttb
+ 	mcr		p15, 0, r3, c2, c0, 0				// Set TTBR0
+@@ -1668,6 +1827,7 @@ LEXT(fleh_dec)
+ 	mov		r3, #0								// Load kernel asid
+ 	mcr		p15, 0, r3, c13, c0, 1				// Set CONTEXTIDR
+ 	isb
++99:
+ #endif
+ 	mov		r5, sp								// Saved context in r5
+ 
+@@ -1706,6 +1866,9 @@ LEXT(fleh_dec)
+ 	fmxr		fpscr, r4					// And shove it into FPSCR
+ #endif
+ #if __ARM_USER_PROTECT__
++#if defined(ARM_CORTEX_A53)
++	ARM_LPAE_EXCEPTION_ENTER r3
++#endif
+ 	mrc		p15, 0, r10, c2, c0, 0				// Get TTBR0
+ 	ldr		r3, [r9, ACT_KPTW_TTB]				// Load kernel ttb
+ 	mcr		p15, 0, r3, c2, c0, 0				// Set TTBR0
+@@ -1713,6 +1876,7 @@ LEXT(fleh_dec)
+ 	mov		r3, #0								// Load kernel asid
+ 	mcr		p15, 0, r3, c13, c0, 1				// Set CONTEXTIDR
+ 	isb
++99:
+ #endif
+ 
+ 	ALIGN_STACK r0, r1
+@@ -1735,9 +1899,13 @@ LEXT(fleh_dec)
+ 	clrex										// clear exclusive memory tag
+ 	sev
+ #if __ARM_USER_PROTECT__
++#if defined(ARM_CORTEX_A53)
++	ARM_LPAE_EXCEPTION_RESTORE_RAW r3
++#endif
+ 	mcr		p15, 0, r10, c2, c0, 0				// Set TTBR0
+ 	mcr		p15, 0, r11, c13, c0, 1				// Set CONTEXTIDR
+ 	isb
++99:
+ #endif
+ 	ldr		lr, [sp, SS_PC]
+ 	ldmia	sp, {r0-r12}						// Restore saved registers
+@@ -1901,11 +2069,15 @@ return_to_user_now:
+ 	clrex										// clear exclusive memory tag
+ 	sev
+ #if __ARM_USER_PROTECT__
++#if defined(ARM_CORTEX_A53)
++	ARM_LPAE_EXCEPTION_USER r3, r2
++#endif
+ 	ldr     r3, [r9, ACT_UPTW_TTB]              // Load thread ttb
+ 	mcr		p15, 0, r3, c2, c0, 0				// Set TTBR0
+ 	ldr		r2, [r9, ACT_ASID]					// Load thread asid
+ 	mcr		p15, 0, r2, c13, c0, 1
+ 	isb
++99:
+ #endif
+ 	ldr		lr, [sp, SS_PC]						// Restore user mode pc
+ 	ldmia	sp, {r0-r12, sp, lr}^				// Restore the other user mode registers
+diff --git a/osfmk/arm/machine_routines_asm.s b/osfmk/arm/machine_routines_asm.s
+index 6f0e615..23fb056 100644
+--- a/osfmk/arm/machine_routines_asm.s
++++ b/osfmk/arm/machine_routines_asm.s
+@@ -626,7 +626,9 @@ LEXT(set_context_id)
+ #define	COPYIO_SET_RECOVER()						\
+ 	/* set recovery address */					;\
+ 	stmfd		sp!, { r4, r5, r6 }				;\
+-	adr		r3, copyio_error				;\
++	movw r3, :lower16:(copyio_error - (96f + 8)) ;\
++	movt r3, :upper16:(copyio_error - (96f + 8)) ;\
++96:	add r3, pc, r3 ;\
+ 	mrc		p15, 0, r12, c13, c0, 4				;\
+ 	ldr		r4, [r12, TH_RECOVER]				;\
+ 	str		r3, [r12, TH_RECOVER]
+@@ -640,18 +642,57 @@ LEXT(set_context_id)
+ 	cmp		r3, ip								;\
+ 	beq		copyio_kern_body
+ 
++#if __ARM_USER_PROTECT__ && defined(ARM_CORTEX_A53)
++.macro COPYIO_MAP_LPAE
++	mrc	p15, 0, r3, c2, c0, 2
++	tst	r3, #(1 << 31)
++	beq	98f
++	push	{r5}
++	ldr	r3, [r12, ACT_UPTW_TTB]
++	ldrb	r5, [r12, ACT_ASID]
++	lsl	r5, r5, #16
++	dsb	ish
++	mcrr	p15, 0, r3, r5, c2
++	isb
++	pop	{r5}
++	msr	cpsr_c, r5
++	b	99f
++98:
++.endm
++
++.macro COPYIO_UNMAP_LPAE
++	mrc	p15, 0, r3, c2, c0, 2
++	tst	r3, #(1 << 31)
++	beq	98f
++	ldr	r3, [r12, ACT_KPTW_TTB]
++	mov	r5, #0
++	dsb	ish
++	mcrr	p15, 0, r3, r5, c2
++	isb
++	b	99f
++98:
++.endm
++#define COPYIO_MAP_LPAE_IF_ENABLED COPYIO_MAP_LPAE ;
++#define COPYIO_UNMAP_LPAE_IF_ENABLED COPYIO_UNMAP_LPAE ;
++#else
++#define COPYIO_MAP_LPAE_IF_ENABLED
++#define COPYIO_UNMAP_LPAE_IF_ENABLED
++#endif
++
+ #if __ARM_USER_PROTECT__
+ #define	COPYIO_MAP_USER()					\
+ 	/* disable interrupts to prevent expansion to 2GB at L1 ;\
+ 	 * between loading ttep and storing it in ttbr0.*/	;\
+ 	mrs		r5, cpsr				;\
+ 	cpsid		if					;\
++	COPYIO_MAP_LPAE_IF_ENABLED \
+ 	ldr		r3, [r12, ACT_UPTW_TTB]			;\
+ 	mcr		p15, 0, r3, c2, c0, 0			;\
+ 	msr		cpsr, r5				;\
+ 	ldr		r3, [r12, ACT_ASID]			;\
+ 	mcr		p15, 0, r3, c13, c0, 1			;\
+-	isb
++	isb ;\
++99:
+ #else
+ #define	COPYIO_MAP_USER()
+ #endif
+@@ -696,11 +737,13 @@ L$0_noerror:
+ #if __ARM_USER_PROTECT__
+ #define	COPYIO_UNMAP_USER()					\
+ 	mrc		p15, 0, r12, c13, c0, 4				;\
++	COPYIO_UNMAP_LPAE_IF_ENABLED \
+ 	ldr		r3, [r12, ACT_KPTW_TTB]				;\
+ 	mcr		p15, 0, r3, c2, c0, 0				;\
+ 	mov		r3, #0						;\
+ 	mcr		p15, 0, r3, c13, c0, 1				;\
+-	isb
++	isb ;\
++99:
+ #else
+ #define	COPYIO_UNMAP_USER()					\
+ 	mrc		p15, 0, r12, c13, c0, 4
+@@ -954,10 +997,11 @@ LEXT(copyout_atomic64)
+ 	COPYIO_SET_RECOVER()
+ 	COPYIO_MAP_USER()
+ 
++	mov		r6, r2
+ 1:	// ldrex/strex retry loop
+-	ldrexd		r4, r5, [r2]
+-	strexd		r3, r0, r1, [r2]	// Atomically store double word to user
+-	cmp		r3, #0
++	ldrexd		r2, r3, [r6]
++	strexd		r5, r0, r1, [r6]	// Atomically store double word to user
++	cmp		r5, #0
+ 	bne		1b
+ 
+ 	mov		r0, #0			// Success

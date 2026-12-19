@@ -1,0 +1,4 @@
+[submodule "tools/xdtc"]
+	path = tools/xdtc
+	url = https://github.com/atlas4381/xdtc.git
+	branch = main

@@ -1,0 +1,143 @@
+diff --git a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -133,6 +133,7 @@
+ #include <os/log.h>
+ 
+ #include <pexpert/pexpert.h>
++#include <console/sprd_graphics_console.h>
+ 
+ #if SYSV_SHM
+ #include <sys/shm_internal.h>   /* shmexit */
+@@ -1255,6 +1256,80 @@
+ 		/* NOTREACHED */
+ 	}
+ 
++	char crash_log_processes[128];
++	if (PE_parse_boot_arg_str("user_crash_log", crash_log_processes, sizeof(crash_log_processes))) {
++		const char *process_name = proc_best_name(p);
++		char *remaining = crash_log_processes;
++		char *name;
++		while ((name = strsep(&remaining, ",")) != NULL) {
++			if (strcmp(name, process_name) != 0) {
++				continue;
++			}
++			printf("UserCrash: %s[%d] status=0x%x signal=%d\n", process_name, proc_getpid(p), rv, WTERMSIG(rv));
++			char captured_reason[384] = "unavailable";
++			if (p->p_exit_reason != OS_REASON_NULL) {
++				os_reason_t reason = p->p_exit_reason;
++				char *description = launchd_exit_reason_get_string_desc(reason);
++				pid_t sender_pid = -1;
++				char sender_name[MAXCOMLEN + 1] = "unknown";
++				if (reason->osr_namespace == OS_REASON_SIGNAL && reason->osr_kcd_buf != NULL) {
++					kcdata_iter_t items = kcdata_iter(reason->osr_kcd_buf, reason->osr_bufsize);
++					if (kcdata_iter_valid(items) && kcdata_iter_type(items) == KCDATA_BUFFER_BEGIN_OS_REASON) {
++						kcdata_iter_t sender = kcdata_iter_find_type(items, KCDATA_TYPE_PID);
++						if (kcdata_iter_valid(sender) && kcdata_iter_size(sender) >= sizeof(sender_pid)) {
++							memcpy(&sender_pid, kcdata_iter_payload(sender), sizeof(sender_pid));
++						}
++						sender = kcdata_iter_find_type(items, KCDATA_TYPE_PROCNAME);
++						if (kcdata_iter_valid(sender)) {
++							snprintf(sender_name, sizeof(sender_name), "%.*s",
++							    (int)MIN(kcdata_iter_size(sender), MAXCOMLEN), (char *)kcdata_iter_payload(sender));
++						}
++					}
++				}
++				snprintf(captured_reason, sizeof(captured_reason),
++				    "namespace=%u code=0x%llx flags=0x%llx sender=%s[%d] desc=%.256s",
++				    reason->osr_namespace, reason->osr_code, reason->osr_flags,
++				    sender_name, sender_pid, description ? description : "none");
++				printf("UserCrash: %s\n", captured_reason);
++			}
++			char captured_frames[256] = "unavailable";
++			char captured_exception[96] = "unavailable";
++			// A remote termination has no usable user state on the current thread.
++			if (p == current_proc()) {
++				uintptr_t frames[12];
++				struct backtrace_user_info info = BTUINFO_INIT;
++				unsigned int count = backtrace_user(frames, 12, NULL, &info);
++				snprintf(captured_exception, sizeof(captured_exception), "exception=%u code=0x%llx subcode=0x%llx bt-error=%d",
++				    ut->uu_exception, (unsigned long long)ut->uu_code,
++				    (unsigned long long)ut->uu_subcode, info.btui_error);
++				printf("UserCrash: %s\n", captured_exception);
++				unsigned int used = 0;
++				captured_frames[0] = 0;
++				for (unsigned int index = 0; index < count; index++) {
++					printf("UserCrash: frame[%u]=0x%lx\n", index, (unsigned long)frames[index]);
++					used += snprintf(captured_frames + used, sizeof(captured_frames) - used,
++					    "%lx ", (unsigned long)frames[index]);
++				}
++			}
++			sprd_user_crash_log("UserCrash: %s[%d] status=0x%x signal=%d reason={%s} trap={%s} frames={%s}",
++			    process_name, proc_getpid(p), rv, WTERMSIG(rv),
++			    captured_reason, captured_exception, captured_frames);
++			char capture_process[32];
++			if (WIFSIGNALED(rv) && PE_parse_boot_argn("user_crash_panic", capture_process, sizeof(capture_process)) &&
++			    strcmp(capture_process, process_name) == 0) {
++				unsigned int capture_after = 0;
++				struct timeval capture_uptime;
++				PE_parse_boot_argn("user_capture_after", &capture_after, sizeof(capture_after));
++				microuptime(&capture_uptime);
++				if ((uint64_t)capture_uptime.tv_sec >= capture_after) {
++					panic("UserCrash capture: %s[%d] status=0x%x %s frames=%s",
++					    process_name, proc_getpid(p), rv, captured_reason, captured_frames);
++				}
++			}
++			break;
++		}
++	}
++
+ 	/*
+ 	 * Generate a corefile/crashlog if:
+ 	 *      The process doesn't have an exit reason that indicates no crash report should be created
+diff --git a/bsd/kern/kern_sig.c b/bsd/kern/kern_sig.c
+--- a/bsd/kern/kern_sig.c
++++ b/bsd/kern/kern_sig.c
+@@ -108,6 +108,9 @@
+ #include <kern/thread_call.h>
+ #include <kern/policy_internal.h>
+ #include <kern/sync_sema.h>
++#include <kern/backtrace.h>
++#include <machine/machine_routines.h>
++#include <pexpert/pexpert.h>
+ 
+ #include <mach/exception.h>
+ #include <mach/task.h>
+@@ -2183,6 +2186,37 @@
+ 		return;
+ 	}
+ 
++	char signal_capture_process[32];
++	if (signum == SIGKILL && (flavor & PSIG_LOCKED) == 0 && ml_get_interrupts_enabled() &&
++	    current_proc() != kernproc &&
++	    PE_parse_boot_argn("user_signal_panic", signal_capture_process, sizeof(signal_capture_process)) &&
++	    strcmp(signal_capture_process, proc_best_name(sig_proc)) == 0) {
++		unsigned int capture_after = 0;
++		struct timeval capture_uptime;
++		PE_parse_boot_argn("user_capture_after", &capture_after, sizeof(capture_after));
++		microuptime(&capture_uptime);
++		if ((uint64_t)capture_uptime.tv_sec >= capture_after) {
++			uintptr_t frames[12];
++			struct backtrace_user_info info = BTUINFO_INIT;
++			unsigned int count = backtrace_user(frames, 12, NULL, &info);
++			char captured_frames[256] = "unavailable";
++			if (count != 0) {
++				unsigned int used = 0;
++				captured_frames[0] = 0;
++				for (unsigned int index = 0; index < count; index++) {
++					used += snprintf(captured_frames + used, sizeof(captured_frames) - used,
++					    "%lx ", (unsigned long)frames[index]);
++				}
++			}
++			panic("UserSignal capture: %s[%d] -> %s[%d] signal=%d namespace=%u code=0x%llx bt-error=%d frames=%s",
++			    proc_best_name(current_proc()), proc_getpid(current_proc()),
++			    proc_best_name(sig_proc), proc_getpid(sig_proc), signum,
++			    signal_reason != OS_REASON_NULL ? signal_reason->osr_namespace : OS_REASON_INVALID,
++			    signal_reason != OS_REASON_NULL ? signal_reason->osr_code : 0ULL,
++			    info.btui_error, captured_frames);
++		}
++	}
++
+ 	if ((flavor & (PSIG_VFORK | PSIG_THREAD)) == 0) {
+ 		proc_knote(sig_proc, NOTE_SIGNAL | signum);
+ 	}

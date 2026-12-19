@@ -1,0 +1,281 @@
+diff --git a/osfmk/arm/arm_lpae_reset.h b/osfmk/arm/arm_lpae_reset.h
+new file mode 100644
+index 0000000..c77aa44
+--- /dev/null
++++ b/osfmk/arm/arm_lpae_reset.h
+@@ -0,0 +1,44 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++#ifndef _ARM_LPAE_RESET_H_
++#define _ARM_LPAE_RESET_H_
++
++#define ARM_LPAE_RESET_TTBCR          0
++#define ARM_LPAE_RESET_RESUME_TTBR0    4
++#define ARM_LPAE_RESET_RESUME_TTBR1    8
++#define ARM_LPAE_RESET_KERNEL_TTBR1   12
++#define ARM_LPAE_RESET_PROTECTED_TTBR0 16
++
++// EAE=1, T0SZ=T1SZ=1, A1=0. Walk both roots with inner shareable WBWA.
++#define ARM_LPAE_RESET_SPLIT_TTBCR    0xb5013501
++// Attr0 is Normal WBWA, Attr1 is Device-nGnRnE, Attr2 is Normal Non-cacheable.
++#define ARM_LPAE_RESET_MAIR0          0x004400ff
++
++#ifndef __ASSEMBLER__
++#include <stddef.h>
++#include <stdint.h>
++
++struct arm_lpae_reset_state {
++	uint32_t ttbcr;
++	uint32_t resume_ttbr0;
++	uint32_t resume_ttbr1;
++	uint32_t kernel_ttbr1;
++	uint32_t protected_ttbr0;
++};
++
++_Static_assert(offsetof(struct arm_lpae_reset_state, ttbcr) == ARM_LPAE_RESET_TTBCR, "reset TTBCR ABI");
++_Static_assert(offsetof(struct arm_lpae_reset_state, resume_ttbr0) == ARM_LPAE_RESET_RESUME_TTBR0, "resume TTBR0 ABI");
++_Static_assert(offsetof(struct arm_lpae_reset_state, resume_ttbr1) == ARM_LPAE_RESET_RESUME_TTBR1, "resume TTBR1 ABI");
++_Static_assert(offsetof(struct arm_lpae_reset_state, kernel_ttbr1) == ARM_LPAE_RESET_KERNEL_TTBR1, "kernel TTBR1 ABI");
++_Static_assert(offsetof(struct arm_lpae_reset_state, protected_ttbr0) == ARM_LPAE_RESET_PROTECTED_TTBR0, "protected TTBR0 ABI");
++
++#if defined(ARM_CORTEX_A53)
++// Publish once from the boot CPU before starting other CPUs. The resume roots
++// map the physical reset trampoline and virtual kernel, stacks and vectors.
++// The roots and their children must stay resident and visible at PoC.
++void arm_lpae_publish_reset_roots(uint32_t resume_ttbr0, uint32_t resume_ttbr1,
++    uint32_t kernel_ttbr1);
++extern struct arm_lpae_reset_state arm_lpae_reset_roots;
++#endif
++#endif
++
++#endif
+diff --git a/osfmk/arm/arm_vm_init.c b/osfmk/arm/arm_vm_init.c
+index faf5013..750d8f2 100644
+--- a/osfmk/arm/arm_vm_init.c
++++ b/osfmk/arm/arm_vm_init.c
+@@ -45,6 +45,7 @@
+ #include <arm/caches_internal.h>
+ #include <arm/cpu_data_internal.h>
+ #include <arm/pmap.h>
++#include <arm/arm_lpae_reset.h>
+ #include <arm/misc_protos.h>
+ #include <arm/lowglobals.h>
+ 
+@@ -164,6 +165,24 @@ pmap_paddr_t    avail_start, avail_end;
+ 
+ #define MEM_SIZE_MAX 0x40000000
+ 
++#if defined(ARM_CORTEX_A53)
++struct arm_lpae_reset_state arm_lpae_reset_roots;
++
++void
++arm_lpae_publish_reset_roots(uint32_t resume_ttbr0, uint32_t resume_ttbr1,
++    uint32_t kernel_ttbr1)
++{
++	arm_lpae_reset_roots = (struct arm_lpae_reset_state){
++		.ttbcr = ARM_LPAE_RESET_SPLIT_TTBCR,
++		.resume_ttbr0 = resume_ttbr0,
++		.resume_ttbr1 = resume_ttbr1,
++		.kernel_ttbr1 = kernel_ttbr1,
++		.protected_ttbr0 = pmap_arm32_lpae_empty_ttbr0(),
++	};
++	CleanPoC_DcacheRegion((vm_offset_t)&arm_lpae_reset_roots, sizeof(arm_lpae_reset_roots));
++}
++#endif
++
+ extern vm_offset_t ExceptionVectorsBase; /* the code we want to load there */
+ 
+ /* The translation tables have to be 16KB aligned */
+diff --git a/osfmk/arm/pmap.c b/osfmk/arm/pmap.c
+index 11652ea..1f8d0cc 100644
+--- a/osfmk/arm/pmap.c
++++ b/osfmk/arm/pmap.c
+@@ -4503,12 +4503,18 @@ pmap_switch_user(thread_t thread, vm_map_t new_map)
+ static const arm_lpae_table_t pmap_lpae_empty_user_root
+ __attribute__((aligned(ARM_LPAE_PAGE_BYTES))) = { 0 };
+ 
++uint32_t
++pmap_arm32_lpae_empty_ttbr0(void)
++{
++	return ml_static_vtop((vm_offset_t)pmap_lpae_empty_user_root);
++}
++
+ uint32_t
+ pmap_arm32_ttbr0_for_pmap(pmap_t pmap)
+ {
+ 	if (arm_lpae_ttbcr() & ARM_LPAE_TTBCR_EAE) {
+ 		if (pmap == kernel_pmap) {
+-			return ml_static_vtop((vm_offset_t)pmap_lpae_empty_user_root);
++			return pmap_arm32_lpae_empty_ttbr0();
+ 		}
+ 		return (uint32_t)pmap->ttep;
+ 	}
+diff --git a/osfmk/arm/pmap.h b/osfmk/arm/pmap.h
+index a4baa0a..f2c83cf 100644
+--- a/osfmk/arm/pmap.h
++++ b/osfmk/arm/pmap.h
+@@ -318,6 +318,7 @@ extern pmap_paddr_t mmu_uvtop(vm_offset_t va);
+ #if defined(__arm__)
+ extern uint64_t mmu_kvtop64(vm_offset_t va);
+ extern uint64_t mmu_uvtop64(vm_offset_t va);
++extern uint32_t pmap_arm32_lpae_empty_ttbr0(void);
+ extern uint32_t pmap_arm32_ttbr0_for_pmap(pmap_t pmap);
+ #endif
+ 
+diff --git a/osfmk/arm/start.s b/osfmk/arm/start.s
+index bf68b9c..04750a2 100644
+--- a/osfmk/arm/start.s
++++ b/osfmk/arm/start.s
+@@ -30,10 +30,43 @@
+ #include <arm/proc_reg.h>
+ #if defined(ARM_CORTEX_A53)
+ #include <arm/sc9832e_cache.h>
++#include <arm/arm_lpae_reset.h>
+ #endif
+ #include <mach_kdp.h>
+ #include "assym.s"
+ 
++#if defined(ARM_CORTEX_A53)
++// Entry with the MMU disabled. Kernel and resume roots share the same split.
++.macro ARM_LPAE_LOAD_RESUME_ROOTS state, config, base, zero
++	mcr	p15, 0, \config, c2, c0, 2
++	isb
++	movw	\base, #(ARM_LPAE_RESET_MAIR0 & 0xffff)
++	movt	\base, #(ARM_LPAE_RESET_MAIR0 >> 16)
++	mov	\zero, #0
++	mcr	p15, 0, \base, c10, c2, 0
++	mcr	p15, 0, \zero, c10, c2, 1
++	ldr	\base, [\state, #ARM_LPAE_RESET_RESUME_TTBR0]
++	mcrr	p15, 0, \base, \zero, c2
++	ldr	\base, [\state, #ARM_LPAE_RESET_RESUME_TTBR1]
++	mcrr	p15, 1, \base, \zero, c2
++	isb
++.endm
++
++.macro ARM_LPAE_LOAD_KERNEL_ROOTS state, base, zero
++	// Both TTBR1 roots cover the virtual trampoline while TTBR0 is closed.
++	dsb	ishst
++	mov	\zero, #0
++	ldr	\base, [\state, #ARM_LPAE_RESET_KERNEL_TTBR1]
++	mcrr	p15, 1, \base, \zero, c2
++	ldr	\base, [\state, #ARM_LPAE_RESET_PROTECTED_TTBR0]
++	mcrr	p15, 0, \base, \zero, c2
++	isb
++	mcr	p15, 0, \zero, c8, c7, 0
++	dsb	ish
++	isb
++.endm
++#endif
++
+ 	.text
+ 	.align 12
+ 
+@@ -69,6 +102,18 @@ L_start_cpu_0:
+ 	ldr		r9, [r0, BA_VIRT_BASE]				// Get the virt base in r9
+ 	ldr		r10, [r0, BA_MEM_SIZE]				// Get the mem size in r10
+ 
++#if defined(ARM_CORTEX_A53)
++	LOAD_ADDR(r4, arm_lpae_reset_roots)
++	sub	r4, r4, r9
++	add	r4, r4, r8
++	ldr	r5, [r4, #ARM_LPAE_RESET_TTBCR]
++	cmp	r5, #0
++	beq	L_resume_short
++	ARM_LPAE_LOAD_RESUME_ROOTS r4, r5, r6, r7
++	b	L_resume_cpu_state
++L_resume_short:
++#endif
++
+ 	// Set the base of the translation table into the MMU
+ 	ldr		r4, [r0, BA_TOP_OF_KERNEL_DATA]		// Get the top of kernel data
+ 	orr		r5, r4, #(TTBR_SETUP & 0x00FF)		// Setup PTWs memory attribute
+@@ -77,6 +122,9 @@ L_start_cpu_0:
+ 	mcr		p15, 0, r5, c2, c0, 1				// also to translation table base 1
+ 	mov		r5, #TTBCR_N_SETUP					// identify the split between 0 and 1
+ 	mcr		p15, 0, r5, c2, c0, 2				// and set up the translation control reg
++#if defined(ARM_CORTEX_A53)
++L_resume_cpu_state:
++#endif
+-	ldr		r2, [r1, CPU_NUMBER_GS]				// Get cpu number
++	ldrh		r2, [r1, CPU_NUMBER_GS]				// Get cpu number
+ 	mcr		p15, 0, r2, c13, c0, 3				// Write TPIDRURO
+ 	ldr		sp, [r1, CPU_INTSTACK_TOP]			// Get interrupt stack top
+@@ -345,21 +393,32 @@ join_start:
+ 	mcr		p15, 0, r11, c8, c7, 0				// invalidate all TLB entries
+ 	mcr		p15, 0, r11, c7, c5, 0				// invalidate the icache
+ 
++#if defined(ARM_CORTEX_A53)
++	mrc	p15, 0, r11, c2, c0, 2
++	tst	r11, #(1 << 31)
++	bne	L_start_set_sctlr
++#endif
++
+ 	// set DACR
+ 	mov		r11, #(ARM_DAC_SETUP & 0xFFFF) 		// ARM_DAC_SETUP low halfword
+-	movt	r11, #(ARM_DAC_SETUP >> 16)			// ARM_DAC_SETUP top halfword 
++	movt	r11, #(ARM_DAC_SETUP >> 16)			// ARM_DAC_SETUP top halfword
+ 	mcr		p15, 0, r11, c3, c0, 0				// write to dac register
+ 
+ 	// Set PRRR
+ 	mov		r11, #(PRRR_SETUP & 0xFFFF) 		// PRRR_SETUP low halfword
+-	movt	r11, #(PRRR_SETUP >> 16)			// PRRR_SETUP top halfword 
++	movt	r11, #(PRRR_SETUP >> 16)			// PRRR_SETUP top halfword
+ 	mcr		p15, 0, r11, c10,c2,0				// write to PRRR register
+ 
+ 	// Set NMRR
+ 	mov		r11, #(NMRR_SETUP & 0xFFFF)			// NMRR_SETUP low halfword
+-	movt	r11, #(NMRR_SETUP >> 16)			// NMRR_SETUP top halfword 
++	movt	r11, #(NMRR_SETUP >> 16)			// NMRR_SETUP top halfword
+ 	mcr		p15, 0, r11, c10,c2,1				// write to NMRR register
+ 
++#if defined(ARM_CORTEX_A53)
++L_start_set_sctlr:
++	dsb	sy
++	isb
++#endif
+ 	// set SCTLR
+ 	mrc		p15, 0, r11, c1, c0, 0				// read  system control
+ 
+@@ -398,15 +457,32 @@ arm_init_tramp_addr:
+ 	.long	0
+ 	.globl EXT(arm_init_tramp)
+ LEXT(arm_init_tramp)
++#if defined(ARM_CORTEX_A53)
++	mrc	p15, 0, r5, c2, c0, 2
++	tst	r5, #(1 << 31)
++	beq	L_tramp_short
++	LOAD_ADDR(r4, arm_lpae_reset_roots)
++	ARM_LPAE_LOAD_KERNEL_ROOTS r4, r5, r6
++	b	L_tramp_cpu_data
++L_tramp_short:
++#endif
+ 	mrc		p15, 0, r5, c2, c0, 0				// Read to translation table base 0
+ 	add		r5, r5, PGBYTES * 4 				// get kernel page table base (past 4 boot tte pages)
+ 	mcr		p15, 0, r5, c2, c0, 0				// write kernel to translation table base 0
+ 	mcr		p15, 0, r5, c2, c0, 1				// also to translation table base 1
+ 	isb
+ 	mov		r5, #0
+ 	mcr		p15, 0, r5, c8, c7, 0				// Flush all TLB entries
+ 	dsb											// ensure mmu settings are inplace
+ 	isb											// before moving on
++#if defined(ARM_CORTEX_A53)
++L_tramp_cpu_data:
++	// Secondary cpu_data lives in dynamic percpu VA space, not the static aperture.
++	mrc	p15, 0, r2, c13, c0, 3
++	LOAD_ADDR(r4, CpuDataEntries)
++	add	r4, r4, r2, lsl #4
++	ldr	r0, [r4, #4]
++#endif
+ 
+ join_start_1:
+ #if __ARM_VFP__
+@@ -424,6 +500,10 @@ join_start_1:
+ 	bx		lr
+ 
+ LOAD_ADDR_GEN_DEF(arm_init)
++#if defined(ARM_CORTEX_A53)
++LOAD_ADDR_GEN_DEF(arm_lpae_reset_roots)
++LOAD_ADDR_GEN_DEF(CpuDataEntries)
++#endif
+ LOAD_ADDR_GEN_DEF(arm_init_cpu)
+ LOAD_ADDR_GEN_DEF(arm_init_idle_cpu)
+ LOAD_ADDR_GEN_DEF(arm_init_tramp)

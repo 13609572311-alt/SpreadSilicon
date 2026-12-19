@@ -1,0 +1,30 @@
+{
+  "imports": {
+    "__ZTV11IOAccelTask": "0x81a4c4b8",
+    "__ZN11IOAccelTask10gMetaClassE": "0x81a4f000",
+    "__ZN11IOAccelTaskC2EPK11OSMetaClass": "0x81a32b19",
+    "__ZN11IOAccelTaskD2Ev": "0x81a32b55",
+    "__ZN11IOAccelTask4initEP22IOGraphicsAccelerator2jPP8OSObject": "0x81a32c69",
+    "__ZN11IOAccelTask21freeToAllocGPUAddressEP16IOAccelMemoryMap": "0x81a330d1",
+    "__ZN11IOAccelTask13purgeMappingsEv": "0x81a332bb",
+    "__ZN11IOAccelTask24purgeNonvolatileMappingsEv": "0x81a33437",
+    "__ZN11IOAccelTask21purgeVolatileMappingsEv": "0x81a333a5",
+    "__ZN11IOAccelTask19addMemoryStatisticsEP8OSObject": "0x81a337b9",
+    "__ZN11IOAccelTask15reclaimMappingsEP16IOAccelMemoryMapb": "0x81a331c9",
+    "__ZTV16IOAccelMemoryMap": "0x81a4d7cc",
+    "__ZN16IOAccelMemoryMap10gMetaClassE": "0x81a4f0e8",
+    "__ZN16IOAccelMemoryMapC2EPK11OSMetaClass": "0x81a3cb75",
+    "__ZN16IOAccelMemoryMapD2Ev": "0x81a3cb91",
+    "__ZN16IOAccelMemoryMap21compatibleWithOptionsEj": "0x81a3d2cb",
+    "__ZN16IOAccelMemoryMap13getGPUAddressEv": "0x81a3cf87",
+    "__ZN16IOAccelMemoryMap23getGPUAddressForSegmentEv": "0x81a3cfb5",
+    "__ZN16IOAccelMemoryMap7prepareEv": "0x81a3cfcf",
+    "__ZN16IOAccelMemoryMap8completeEv": "0x81a3d0e3",
+    "__ZN16IOAccelMemoryMap11sameSegmentEPS_": "0x81a3cfc1",
+    "__ZN16IOAccelMemoryMap15allocGPUAddressEv": "0x81a3ceed",
+    "__ZN16IOAccelMemoryMap14freeGPUAddressEv": "0x81a3cf41",
+    "__ZN16IOAccelMemoryMap16getBackingLengthEv": "0x81a3cfbb",
+    "__ZN16IOAccelMemoryMap13replaceMemoryEP13IOAccelMemory": "0x81a3d241",
+    "_PanfrostMemoryMapUnmap": "0x81a3cde3"
+  }
+}

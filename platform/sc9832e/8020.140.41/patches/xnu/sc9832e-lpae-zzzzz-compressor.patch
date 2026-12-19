@@ -1,0 +1,356 @@
+diff --git a/osfmk/vm/vm_compressor.c b/osfmk/vm/vm_compressor.c
+--- a/osfmk/vm/vm_compressor.c
++++ b/osfmk/vm/vm_compressor.c
+@@ -38,6 +38,9 @@
+ #include <vm/vm_compressor_algorithms.h>
+ #include <vm/vm_fault.h>
+ #include <vm/vm_protos.h>
++#if defined(__arm__)
++#include <arm/caches_internal.h>
++#endif
+ #include <mach/mach_host.h>             /* for host_info() */
+ #if DEVELOPMENT || DEBUG
+ #include <kern/hvg_hypercall.h>
+@@ -995,11 +998,12 @@
+ 
+ 		/*
+ 		 * kdp_compressor_decompressed_page must be page aligned because we access
+-		 * it through the physical aperture by page number.
++		 * it by physical page number in the debugger.
+ 		 */
+ 		kdp_compressor_decompressed_page = buf;
+-		kdp_compressor_decompressed_page_paddr = kvtophys((vm_offset_t)kdp_compressor_decompressed_page);
+-		kdp_compressor_decompressed_page_ppnum = (ppnum_t) atop(kdp_compressor_decompressed_page_paddr);
++		kdp_compressor_decompressed_page_ppnum = pmap_find_phys(kernel_pmap,
++		    (vm_offset_t)kdp_compressor_decompressed_page);
++		kdp_compressor_decompressed_page_paddr = ptoa_64(kdp_compressor_decompressed_page_ppnum);
+ 		buf += PAGE_SIZE;
+ 		bufsize -= PAGE_SIZE;
+ 
+@@ -4133,7 +4137,7 @@
+ 
+ 
+ static int
+-c_compress_page(char *src, c_slot_mapping_t slot_ptr, c_segment_t *current_chead, char *scratch_buf)
++c_compress_page(ppnum_t page, char *src, c_slot_mapping_t slot_ptr, c_segment_t *current_chead, char *scratch_buf)
+ {
+ 	int             c_size = -1;
+ 	int             c_rounded_size = 0;
+@@ -4167,8 +4171,12 @@
+ 		max_csize = PAGE_SIZE;
+ 	}
+ 
++	// The segment can be allocated or populated before a copy window is opened.
++	char *input = src != NULL ? src : pmap_map_compressor_page(page);
++	assert(input != NULL);
++
+ #if CHECKSUM_THE_DATA
+-	cs->c_hash_data = vmc_hash(src, PAGE_SIZE);
++	cs->c_hash_data = vmc_hash(input, PAGE_SIZE);
+ #endif
+ 	boolean_t incomp_copy = FALSE;
+ 	int max_csize_adj = (max_csize - 4);
+@@ -4178,7 +4186,7 @@
+ 		uint16_t ccodec = CINVALID;
+ 		uint32_t inline_popcount;
+ 		if (max_csize >= C_SEG_OFFSET_ALIGNMENT_BOUNDARY) {
+-			c_size = metacompressor((const uint8_t *) src,
++			c_size = metacompressor((const uint8_t *)input,
+ 			    (uint8_t *) &c_seg->c_store.c_buffer[cs->c_offset],
+ 			    max_csize_adj, &ccodec,
+ 			    scratch_buf, &incomp_copy, &inline_popcount);
+@@ -4206,15 +4214,15 @@
+ #if defined(__arm64__)
+ 		__unreachable_ok_push
+ 		if (PAGE_SIZE == 4096) {
+-			c_size = WKdm_compress_4k((WK_word *)(uintptr_t)src, (WK_word *)(uintptr_t)&c_seg->c_store.c_buffer[cs->c_offset],
++			c_size = WKdm_compress_4k((WK_word *)(uintptr_t)input, (WK_word *)(uintptr_t)&c_seg->c_store.c_buffer[cs->c_offset],
+ 			    (WK_word *)(uintptr_t)scratch_buf, max_csize_adj);
+ 		} else {
+-			c_size = WKdm_compress_16k((WK_word *)(uintptr_t)src, (WK_word *)(uintptr_t)&c_seg->c_store.c_buffer[cs->c_offset],
++			c_size = WKdm_compress_16k((WK_word *)(uintptr_t)input, (WK_word *)(uintptr_t)&c_seg->c_store.c_buffer[cs->c_offset],
+ 			    (WK_word *)(uintptr_t)scratch_buf, max_csize_adj);
+ 		}
+ 		__unreachable_ok_pop
+ #else
+-		c_size = WKdm_compress_new((const WK_word *)(uintptr_t)src, (WK_word *)(uintptr_t)&c_seg->c_store.c_buffer[cs->c_offset],
++		c_size = WKdm_compress_new((const WK_word *)(uintptr_t)input, (WK_word *)(uintptr_t)&c_seg->c_store.c_buffer[cs->c_offset],
+ 		    (WK_word *)(uintptr_t)scratch_buf, max_csize_adj);
+ #endif
+ 	}
+@@ -4223,6 +4231,9 @@
+ 
+ 	if (c_size == -1) {
+ 		if (max_csize < PAGE_SIZE) {
++			if (src == NULL) {
++				pmap_unmap_compressor_page(page, input);
++			}
+ 			c_current_seg_filled(c_seg, current_chead);
+ 			assert(*current_chead == NULL);
+ 
+@@ -4237,7 +4248,7 @@
+ 		c_size = PAGE_SIZE;
+ 
+ 		if (incomp_copy == FALSE) {
+-			memcpy(&c_seg->c_store.c_buffer[cs->c_offset], src, c_size);
++			memcpy(&c_seg->c_store.c_buffer[cs->c_offset], input, c_size);
+ 		}
+ 
+ 		OSAddAtomic(1, &c_segment_noncompressible_pages);
+@@ -4247,7 +4258,7 @@
+ 		/*
+ 		 * special case - this is a page completely full of a single 32 bit value
+ 		 */
+-		hash_index = c_segment_sv_hash_insert(*(uint32_t *)(uintptr_t)src);
++		hash_index = c_segment_sv_hash_insert(*(uint32_t *)(uintptr_t)input);
+ 
+ 		if (hash_index != -1) {
+ 			slot_ptr->s_cindx = hash_index;
+@@ -4255,13 +4266,13 @@
+ 
+ 			OSAddAtomic(1, &c_segment_svp_hash_succeeded);
+ #if RECORD_THE_COMPRESSED_DATA
+-			c_compressed_record_data(src, 4);
++			c_compressed_record_data(input, 4);
+ #endif
+ 			goto sv_compression;
+ 		}
+ 		c_size = 4;
+ 
+-		memcpy(&c_seg->c_store.c_buffer[cs->c_offset], src, c_size);
++		memcpy(&c_seg->c_store.c_buffer[cs->c_offset], input, c_size);
+ 
+ 		OSAddAtomic(1, &c_segment_svp_hash_failed);
+ 	}
+@@ -4287,6 +4298,9 @@
+ 	slot_ptr->s_cseg = c_seg->c_mysegno + 1;
+ 
+ sv_compression:
++	if (src == NULL) {
++		pmap_unmap_compressor_page(page, input);
++	}
+ 	if (c_seg->c_nextoffset >= c_seg_off_limit || c_seg->c_nextslot >= C_SLOT_MAX_INDEX) {
+ 		c_current_seg_filled(c_seg, current_chead);
+ 		assert(*current_chead == NULL);
+@@ -4366,7 +4380,7 @@
+ }
+ 
+ static int
+-c_decompress_page(char *dst, volatile c_slot_mapping_t slot_ptr, int flags, int *zeroslot)
++c_decompress_page(ppnum_t page, char *direct_dst, volatile c_slot_mapping_t slot_ptr, int flags, int *zeroslot)
+ {
+ 	c_slot_t        cs;
+ 	c_segment_t     c_seg;
+@@ -4378,6 +4392,7 @@
+ 	boolean_t       need_unlock = TRUE;
+ 	boolean_t       consider_defragmenting = FALSE;
+ 	boolean_t       kdp_mode = FALSE;
++	const bool decompress = page != vm_page_fictitious_addr;
+ 
+ 	if (__improbable(flags & C_KDP)) {
+ 		if (not_in_kdp) {
+@@ -4414,7 +4429,7 @@
+ 	 * to disk... in this state we allow freeing of compressed
+ 	 * pages and must honor the C_DONT_BLOCK case
+ 	 */
+-	if (__improbable(dst && decompressions_blocked == TRUE)) {
++	if (__improbable(decompress && decompressions_blocked == TRUE)) {
+ 		if (flags & C_DONT_BLOCK) {
+ 			if (__probable(!kdp_mode)) {
+ 				PAGE_REPLACEMENT_DISALLOWED(FALSE);
+@@ -4463,13 +4478,13 @@
+ 
+ 	assert(c_seg->c_state != C_IS_EMPTY && c_seg->c_state != C_IS_FREE);
+ 
+-	if (dst == NULL && c_seg->c_busy_swapping) {
++	if (!decompress && c_seg->c_busy_swapping) {
+ 		assert(c_seg->c_busy);
+ 
+ 		goto bypass_busy_check;
+ 	}
+ 	if (flags & C_DONT_BLOCK) {
+-		if (c_seg->c_busy || (C_SEG_IS_ONDISK(c_seg) && dst)) {
++		if (c_seg->c_busy || (C_SEG_IS_ONDISK(c_seg) && decompress)) {
+ 			*zeroslot = 0;
+ 
+ 			retval = -2;
+@@ -4503,7 +4518,7 @@
+ 
+ 	c_rounded_size = (c_size + C_SEG_OFFSET_ALIGNMENT_MASK) & ~C_SEG_OFFSET_ALIGNMENT_MASK;
+ 
+-	if (dst) {
++	if (decompress) {
+ 		uint32_t        age_of_cseg;
+ 		clock_sec_t     cur_ts_sec;
+ 		clock_nsec_t    cur_ts_nsec;
+@@ -4559,6 +4574,9 @@
+ 			panic("Compressed data doesn't match original %p %p %u %u %u", c_seg, cs, c_size, cs->c_hash_compressed_data, csvhash);
+ 		}
+ #endif
++		// Swap-in and other waits finish before using a temporary page mapping.
++		char *dst = direct_dst != NULL ? direct_dst : pmap_map_compressor_page(page);
++		assert(dst != NULL);
+ 		if (c_rounded_size == PAGE_SIZE) {
+ 			/*
+ 			 * page wasn't compressible... just copy it out
+@@ -4654,6 +4672,9 @@
+ #endif
+ 		}
+ #endif
++		if (direct_dst == NULL) {
++			pmap_unmap_compressor_page(page, dst);
++		}
+ 		if (c_seg->c_swappedin_ts == 0 && !kdp_mode) {
+ 			clock_get_system_nanotime(&cur_ts_sec, &cur_ts_nsec);
+ 
+@@ -4703,7 +4724,7 @@
+ 
+ 	assert(c_seg->c_slots_used);
+ 	c_seg->c_slots_used--;
+-	if (dst && c_seg->c_swappedin) {
++	if (decompress && c_seg->c_swappedin) {
+ 		task_t task = current_task();
+ 		if (task) {
+ 			ledger_credit(task->ledger, task_ledgers.swapins, PAGE_SIZE);
+@@ -4725,7 +4746,7 @@
+ 	if (c_seg->c_state != C_ON_BAD_Q && !(C_SEG_IS_ONDISK(c_seg))) {
+ 		/*
+ 		 * C_SEG_IS_ONDISK == TRUE can occur when we're doing a
+-		 * free of a compressed page (i.e. dst == NULL)
++		 * free of a compressed page
+ 		 */
+ 		OSAddAtomic64(-c_rounded_size, &compressor_bytes_used);
+ 	}
+@@ -4818,15 +4839,17 @@
+ int
+ vm_compressor_get(ppnum_t pn, int *slot, int flags)
+ {
+-	c_slot_mapping_t  slot_ptr;
+-	char    *dst;
++	c_slot_mapping_t  slot_ptr = (c_slot_mapping_t)slot;
+ 	int     zeroslot = 1;
+ 	int     retval;
+-
+-	dst = pmap_map_compressor_page(pn);
+-	slot_ptr = (c_slot_mapping_t)slot;
+-
+-	assert(dst != NULL);
++	bool debugger_buffer = false;
++	bool direct = true;
++#if defined(__arm__) && defined(ARM_CORTEX_A53)
++	debugger_buffer = (flags & C_KDP) != 0 && pn == kdp_compressor_decompressed_page_ppnum;
++	direct = !debugger_buffer && arm_physmap_span(ptoa_64(pn)) != 0;
++#endif
++	char *dst = debugger_buffer ? kdp_compressor_decompressed_page :
++	    (direct ? pmap_map_compressor_page(pn) : NULL);
+ 
+ 	if (slot_ptr->s_cseg == C_SV_CSEG_ID) {
+ 		int32_t         data;
+@@ -4838,9 +4861,14 @@
+ 		 * grab that value from the hash and populate the page
+ 		 * that we need to populate the page with
+ 		 */
+-		dptr = (int32_t *)(uintptr_t)dst;
++		char *output = dst != NULL ? dst : pmap_map_compressor_page(pn);
++		assert(output != NULL);
++		dptr = (int32_t *)(uintptr_t)output;
+ 		data = c_segment_sv_hash_table[slot_ptr->s_cindx].he_data;
+ 		sv_decompress(dptr, data);
++		if (!debugger_buffer) {
++			pmap_unmap_compressor_page(pn, output);
++		}
+ 		if (!(flags & C_KEEP)) {
+ 			c_segment_sv_hash_drop_ref(slot_ptr->s_cindx);
+ 
+@@ -4857,11 +4885,13 @@
+ 			OSAddAtomic(1, &c_segment_svp_zero_decompressions);
+ 		}
+ 
++		return 0;
++	}
++
++	retval = c_decompress_page(pn, dst, slot_ptr, flags, &zeroslot);
++	if (direct) {
+ 		pmap_unmap_compressor_page(pn, dst);
+-		return 0;
+-	}
+-
+-	retval = c_decompress_page(dst, slot_ptr, flags, &zeroslot);
++	}
+ 
+ 	/*
+ 	 * zeroslot will be set to 0 by c_decompress_page if (flags & C_KEEP)
+@@ -4870,8 +4900,6 @@
+ 	if (zeroslot) {
+ 		*slot = 0;
+ 	}
+-
+-	pmap_unmap_compressor_page(pn, dst);
+ 
+ 	/*
+ 	 * returns 0 if we successfully decompressed a page from a segment already in memory
+@@ -5002,7 +5030,7 @@
+ 		*slot = 0;
+ 		return 0;
+ 	}
+-	retval = c_decompress_page(NULL, slot_ptr, flags, &zeroslot);
++	retval = c_decompress_page(vm_page_fictitious_addr, NULL, slot_ptr, flags, &zeroslot);
+ 	/*
+ 	 * returns 0 if we successfully freed the specified compressed page
+ 	 * returns -2 if (flags & C_DONT_BLOCK) and we found 'c_busy' set
+@@ -5021,15 +5049,15 @@
+ int
+ vm_compressor_put(ppnum_t pn, int *slot, void  **current_chead, char *scratch_buf)
+ {
+-	char    *src;
+-	int     retval;
+-
+-	src = pmap_map_compressor_page(pn);
++#if defined(__arm__) && defined(ARM_CORTEX_A53)
++	if (arm_physmap_span(ptoa_64(pn)) == 0) {
++		return c_compress_page(pn, NULL, (c_slot_mapping_t)slot, (c_segment_t *)current_chead, scratch_buf);
++	}
++#endif
++	char *src = pmap_map_compressor_page(pn);
+ 	assert(src != NULL);
+-
+-	retval = c_compress_page(src, (c_slot_mapping_t)slot, (c_segment_t *)current_chead, scratch_buf);
++	int retval = c_compress_page(pn, src, (c_slot_mapping_t)slot, (c_segment_t *)current_chead, scratch_buf);
+ 	pmap_unmap_compressor_page(pn, src);
+-
+ 	return retval;
+ }
+ 
+diff --git a/osfmk/arm/pmap.c b/osfmk/arm/pmap.c
+--- a/osfmk/arm/pmap.c
++++ b/osfmk/arm/pmap.c
+@@ -10664,6 +10664,14 @@
+ void *
+ pmap_map_compressor_page(ppnum_t pn)
+ {
++#if defined(__arm__) && defined(ARM_CORTEX_A53)
++	if (arm_lpae_managed_outside_count != 0 && arm_physmap_span(ptoa_64(pn)) == 0) {
++		mp_disable_preemption();
++		unsigned int window = pmap_map_cpu_windows_copy(pn, VM_PROT_READ | VM_PROT_WRITE,
++		    pmap_cache_attributes(pn));
++		return (void *)pmap_cpu_windows_copy_addr(cpu_number(), window);
++	}
++#endif
+ #if __ARM_PTE_PHYSMAP__
+ 	unsigned int cacheattr = pmap_cache_attributes(pn) & VM_WIMG_MASK;
+ 	if (cacheattr != VM_WIMG_DEFAULT) {
+@@ -10680,6 +10688,14 @@
+ void
+ pmap_unmap_compressor_page(ppnum_t pn __unused, void *kva __unused)
+ {
++#if defined(__arm__) && defined(ARM_CORTEX_A53)
++	if (arm_lpae_managed_outside_count != 0 && arm_physmap_span(ptoa_64(pn)) == 0) {
++		vm_offset_t cpu_base = pmap_cpu_windows_copy_addr(cpu_number(), 0);
++		pmap_unmap_cpu_windows_copy(((vm_offset_t)kva - cpu_base) >> PAGE_SHIFT);
++		mp_enable_preemption();
++		return;
++	}
++#endif
+ #if __ARM_PTE_PHYSMAP__
+ 	unsigned int cacheattr = pmap_cache_attributes(pn) & VM_WIMG_MASK;
+ 	if (cacheattr != VM_WIMG_DEFAULT) {

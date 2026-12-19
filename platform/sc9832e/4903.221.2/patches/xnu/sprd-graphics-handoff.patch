@@ -1,0 +1,345 @@
+diff --git a/iokit/Kernel/IOPlatformExpert.cpp b/iokit/Kernel/IOPlatformExpert.cpp
+--- a/iokit/Kernel/IOPlatformExpert.cpp
++++ b/iokit/Kernel/IOPlatformExpert.cpp
+@@ -52,6 +52,9 @@
+ #include <machine/machine_routines.h>
+ #include <pexpert/pexpert.h>
+ #include <uuid/uuid.h>
++#if defined(XNU_SPRD_GRAPHICS_CONSOLE) && XNU_SPRD_GRAPHICS_CONSOLE
++#include <console/sprd_graphics_console.h>
++#endif
+ }
+ 
+ #define kShutdownTimeout    30 //in secs
+@@ -334,6 +337,24 @@
+ IOReturn IOPlatformExpert::setConsoleInfo( PE_Video * consoleInfo,
+ 						unsigned int op)
+ {
++#if defined(XNU_SPRD_GRAPHICS_CONSOLE) && XNU_SPRD_GRAPHICS_CONSOLE
++    if (sprd_graphics_controls_console()) {
++        if (consoleInfo) return kIOReturnUnsupported;
++        switch (op) {
++            case kPEReleaseScreen:
++            case kPEDisableScreen:
++            case kPEGraphicsMode:
++                return sprd_graphics_set_console(false) ? kIOReturnSuccess : kIOReturnNotReady;
++            case kPEAcquireScreen:
++            case kPEEnableScreen:
++            case kPETextMode:
++            case kPETextScreen:
++                return sprd_graphics_set_console(true) ? kIOReturnSuccess : kIOReturnNotReady;
++            default:
++                return kIOReturnUnsupported;
++        }
++    }
++#endif
+     return( PE_initialize_console( consoleInfo, op ));
+ }
+ 
+@@ -903,6 +924,9 @@
+            // Only call the kPEPanicBegin callout once
+            if (!panic_begin_called) {
+                panic_begin_called = TRUE;
++#if defined(XNU_SPRD_GRAPHICS_CONSOLE) && XNU_SPRD_GRAPHICS_CONSOLE
++               sprd_graphics_panic();
++#endif
+                IOCPURunPlatformPanicActions(type);
+            }
+        }
+diff --git a/osfmk/console/sprd_graphics_console.c b/osfmk/console/sprd_graphics_console.c
+--- a/osfmk/console/sprd_graphics_console.c
++++ b/osfmk/console/sprd_graphics_console.c
+@@ -4,6 +4,8 @@
+ #if defined(XNU_SPRD_GRAPHICS_CONSOLE) && XNU_SPRD_GRAPHICS_CONSOLE
+ #include <arm/caches_internal.h>
+ #include <kern/debug.h>
++#include <kern/clock.h>
++#include <pexpert/pexpert.h>
+ #include <machine/machine_routines.h>
+ #include <pexpert/device_tree.h>
+ #include <string.h>
+@@ -30,6 +32,13 @@
+ static vm_offset_t dpu_base;
+ static vm_offset_t framebuffer;
+ static unsigned framebuffer_size;
++static uint32_t framebuffer_width;
++static uint32_t framebuffer_height;
++static uint32_t framebuffer_rowbytes;
++static void *graphics_context;
++static sprd_graphics_signal_t graphics_signal;
++static bool graphics_owned;
++static uint64_t graphics_sequence;
+ static uint64_t framebuffer_physical;
+ static uint64_t timeout_ticks;
+ static uint32_t interrupt_id;
+@@ -86,6 +95,7 @@
+ 	frame_in_flight = true;
+ 	write_register(DPU_CTRL, read_register(DPU_CTRL) | DPU_RUN);
+ }
++
+ 
+ void
+ sprd_graphics_console_bind(vm_offset_t address, uint64_t physical, uint32_t width,
+@@ -172,6 +182,9 @@
+ 	framebuffer = address;
+ 	framebuffer_physical = physical;
+ 	framebuffer_size = rowbytes * height;
++	framebuffer_width = width;
++	framebuffer_height = height;
++	framebuffer_rowbytes = rowbytes;
+ 	ml_set_interrupts_enabled(enabled);
+ }
+ 
+@@ -179,6 +192,10 @@
+ sprd_graphics_console_flush(bool poll)
+ {
+ 	boolean_t enabled = ml_set_interrupts_enabled(FALSE);
++	if (graphics_owned && !panic_active()) {
++		ml_set_interrupts_enabled(enabled);
++		return;
++	}
+ 	if (dpu_base && framebuffer) {
+ 		if (poll || panic_active()) {
+ 			// Polling owns DONE while debugger or panic execution can suppress IRQ delivery.
+@@ -219,7 +236,10 @@
+ 	if (status & DPU_DONE) {
+ 		frame_in_flight = false;
+ 	}
+-	if ((status & DPU_TE) && !frame_in_flight) {
++	if (graphics_signal) {
++		graphics_signal(graphics_context, status, mach_absolute_time(), graphics_sequence);
++	}
++	if ((status & DPU_TE) && !frame_in_flight && !graphics_owned) {
+ 		submit_frame();
+ 	}
+ }
+@@ -244,4 +264,145 @@
+ 	ml_set_interrupts_enabled(enabled);
+ 	return result == 0;
+ }
++
++bool
++sprd_graphics_attach(void *context, sprd_graphics_signal_t signal)
++{
++	boolean_t enabled = ml_set_interrupts_enabled(FALSE);
++	bool ready = configured && framebuffer && interrupts_started && !graphics_context && context && signal;
++	if (ready) {
++		graphics_context = context;
++		graphics_signal = signal;
++	}
++	ml_set_interrupts_enabled(enabled);
++	return ready;
++}
++
++bool
++sprd_graphics_controls_console(void)
++{
++	return graphics_context != NULL;
++}
++
++bool
++sprd_graphics_set_console(bool enable)
++{
++	boolean_t enabled = ml_set_interrupts_enabled(FALSE);
++	if (!graphics_context || panic_active()) {
++		ml_set_interrupts_enabled(enabled);
++		return false;
++	}
++	bool owned = graphics_owned;
++	if (enable) {
++		if (frame_in_flight && !wait_done()) {
++			ml_set_interrupts_enabled(enabled);
++			return false;
++		}
++		graphics_owned = false;
++		ml_set_interrupts_enabled(enabled);
++		return vc_sprd_graphics_pause(false);
++	}
++	graphics_owned = true;
++	ml_set_interrupts_enabled(enabled);
++	if (vc_sprd_graphics_pause(true)) {
++		return true;
++	}
++	enabled = ml_set_interrupts_enabled(FALSE);
++	graphics_owned = owned;
++	ml_set_interrupts_enabled(enabled);
++	return false;
++}
++
++bool
++sprd_graphics_mode(uint32_t *width, uint32_t *height, uint32_t *rowbytes)
++{
++	if (!configured || !framebuffer) {
++		return false;
++	}
++	*width = framebuffer_width;
++	*height = framebuffer_height;
++	*rowbytes = framebuffer_rowbytes;
++	return true;
++}
++
++kern_return_t
++sprd_graphics_submit(void *context, const void *pixels, uint64_t bytes, uint64_t stride, uint64_t *sequence)
++{
++	if (!context || context != graphics_context || !framebuffer || !framebuffer_height || panic_active()) {
++		return KERN_FAILURE;
++	}
++	if (!pixels || ((uintptr_t)pixels & (sizeof(uint32_t) - 1)) || stride < (uint64_t)framebuffer_width * sizeof(uint32_t) ||
++	    stride % sizeof(uint32_t) || stride > UINT64_MAX / framebuffer_height ||
++	    bytes < stride * framebuffer_height) {
++		return KERN_INVALID_ARGUMENT;
++	}
++	boolean_t enabled = ml_set_interrupts_enabled(FALSE);
++	if (!context || context != graphics_context || !framebuffer || panic_active()) {
++		ml_set_interrupts_enabled(enabled);
++		return KERN_FAILURE;
++	}
++	bool acquire = !graphics_owned;
++	ml_set_interrupts_enabled(enabled);
++	if (acquire && !sprd_graphics_set_console(false)) {
++		return KERN_FAILURE;
++	}
++	enabled = ml_set_interrupts_enabled(FALSE);
++	bool busy = frame_in_flight;
++	ml_set_interrupts_enabled(enabled);
++	if (busy) {
++		return KERN_RESOURCE_SHORTAGE;
++	}
++	// Graphics submissions are serialized on the family work loop; TE cannot restart scanout here.
++	for (uint32_t row = 0; row < framebuffer_height; row++) {
++		volatile uint32_t *destination = (volatile uint32_t *)(framebuffer + row * framebuffer_rowbytes);
++		const uint32_t *source = (const uint32_t *)((uintptr_t)pixels + row * stride);
++		for (uint32_t column = 0; column < framebuffer_width; column++) {
++			destination[column] = source[column];
++		}
++	}
++	enabled = ml_set_interrupts_enabled(FALSE);
++	*sequence = ++graphics_sequence;
++	submit_frame();
++	ml_set_interrupts_enabled(enabled);
++	return KERN_SUCCESS;
++}
++
++bool
++sprd_graphics_detach(void *context)
++{
++	boolean_t enabled = ml_set_interrupts_enabled(FALSE);
++	if (context != graphics_context) {
++		ml_set_interrupts_enabled(enabled);
++		return false;
++	}
++	if (frame_in_flight && !wait_done()) {
++		ml_set_interrupts_enabled(enabled);
++		return false;
++	}
++	graphics_signal = NULL;
++	graphics_context = NULL;
++	bool release = graphics_owned;
++	graphics_owned = false;
++	ml_set_interrupts_enabled(enabled);
++	if (release) {
++		vc_sprd_graphics_pause(false);
++	}
++	return true;
++}
++
++void
++sprd_graphics_panic(void)
++{
++	if (!graphics_context && !graphics_owned) {
++		return;
++	}
++	write_register(DPU_INT_ENABLE, 0);
++	graphics_signal = NULL;
++	graphics_context = NULL;
++	graphics_owned = false;
++	if (frame_in_flight) {
++		wait_done();
++	}
++	vc_sprd_graphics_panic();
++}
+ #endif
+diff --git a/osfmk/console/sprd_graphics_console.h b/osfmk/console/sprd_graphics_console.h
+--- a/osfmk/console/sprd_graphics_console.h
++++ b/osfmk/console/sprd_graphics_console.h
+@@ -3,10 +3,27 @@
+ #define SPRD_GRAPHICS_CONSOLE_H
+ 
+ #include <mach/mach_types.h>
++#include <mach/kern_return.h>
+ #include <stdbool.h>
+ #include <stdint.h>
+ 
++#ifdef __cplusplus
++extern "C" {
++#endif
++
+ typedef int32_t (*sprd_graphics_spi_register_t)(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *);
++
++typedef void (*sprd_graphics_signal_t)(void *, uint32_t, uint64_t, uint64_t);
++bool sprd_graphics_attach(void *, sprd_graphics_signal_t);
++bool sprd_graphics_controls_console(void);
++bool sprd_graphics_set_console(bool);
++bool sprd_graphics_mode(uint32_t *, uint32_t *, uint32_t *);
++kern_return_t sprd_graphics_submit(void *, const void *, uint64_t, uint64_t, uint64_t *);
++bool sprd_graphics_detach(void *);
++void sprd_graphics_panic(void);
++bool vc_sprd_graphics_pause(bool);
++void vc_sprd_graphics_panic(void);
++
+ 
+ #if defined(XNU_SPRD_GRAPHICS_CONSOLE) && XNU_SPRD_GRAPHICS_CONSOLE
+ void sprd_graphics_console_bind(vm_offset_t, uint64_t, uint32_t, uint32_t, uint32_t, uint32_t);
+@@ -17,4 +34,8 @@
+ #define sprd_graphics_console_flush(...) ((void)0)
+ #endif
+ 
++#ifdef __cplusplus
++}
+ #endif
++
++#endif
+diff --git a/osfmk/console/video_console.c b/osfmk/console/video_console.c
+--- a/osfmk/console/video_console.c
++++ b/osfmk/console/video_console.c
+@@ -2760,6 +2760,40 @@
+     splx(s);
+ }
+ 
++#if defined(XNU_SPRD_GRAPHICS_CONSOLE) && XNU_SPRD_GRAPHICS_CONSOLE
++static bool gc_sprd_graphics_paused;
++
++bool
++vc_sprd_graphics_pause(bool pause)
++{
++	if (!gc_initialized || (pause && !gc_enabled && !gc_sprd_graphics_paused)) {
++		return false;
++	}
++	if (gc_sprd_graphics_paused == pause) {
++		return true;
++	}
++	gc_pause(pause, FALSE);
++	gc_sprd_graphics_paused = pause;
++	return true;
++}
++
++void
++vc_sprd_graphics_panic(void)
++{
++	// Panic has stopped other CPUs and IRQ delivery; keep the retained console storage.
++	if (!gc_sprd_graphics_paused || !gc_initialized) {
++		return;
++	}
++	gc_sprd_graphics_paused = false;
++	gc_paused_progress = FALSE;
++	vc_progress_enable = FALSE;
++	gc_desire_text = TRUE;
++	gc_acquired = TRUE;
++	gc_enabled = TRUE;
++	disableConsoleOutput = FALSE;
++}
++#endif
++
+ static void
+ vc_initialize(__unused struct vc_info * vinfo_p)
+ {

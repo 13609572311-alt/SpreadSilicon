@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+    <key>CFBundleIdentifier</key><string>org.edk2sprd.driver.SC9832EBattery</string>
+    <key>CFBundleExecutable</key><string>SC9832EBattery</string>
+    <key>CFBundleName</key><string>SC9832EBattery</string>
+    <key>CFBundlePackageType</key><string>KEXT</string>
+    <key>CFBundleVersion</key><string>1.0.0</string>
+    <key>OSBundleCompatibleVersion</key><string>1.0.0</string>
+    <key>OSBundleRequired</key><string>Root</string>
+    <key>OSBundleLibraries</key><dict>
+        <key>com.apple.kpi.iokit</key><string>21.0.0</string>
+        <key>com.apple.kpi.libkern</key><string>21.0.0</string>
+        <key>com.apple.kpi.mach</key><string>21.0.0</string>
+    </dict>
+    <key>IOKitPersonalities</key><dict><key>SC2721 FGU</key><dict>
+        <key>CFBundleIdentifier</key><string>org.edk2sprd.driver.SC9832EBattery</string>
+        <key>IOClass</key><string>SC9832EBattery</string>
+        <key>IOMatchCategory</key><string>SC9832EBattery</string>
+        <key>IOProviderClass</key><string>SC9832EPmic</string>
+    </dict></dict>
+</dict></plist>

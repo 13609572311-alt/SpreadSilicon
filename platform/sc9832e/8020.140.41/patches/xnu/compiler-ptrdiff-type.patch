@@ -1,0 +1,39 @@
+diff --git a/EXTERNAL_HEADERS/stddef.h b/EXTERNAL_HEADERS/stddef.h
+index 4cc3a6b..5b0632d 100644
+--- a/EXTERNAL_HEADERS/stddef.h
++++ b/EXTERNAL_HEADERS/stddef.h
+@@ -42,7 +42,7 @@
+ 
+ #ifndef _PTRDIFF_T
+ #define _PTRDIFF_T
+-typedef __typeof__(((int*)NULL)-((int*)NULL)) ptrdiff_t;
++typedef __PTRDIFF_TYPE__ ptrdiff_t;
+ #endif
+ #ifndef _SIZE_T
+ #define _SIZE_T
+diff --git a/bsd/kern/qsort.c b/bsd/kern/qsort.c
+index 74c506b..d405e84 100644
+--- a/bsd/kern/qsort.c
++++ b/bsd/kern/qsort.c
+@@ -89,7 +89,7 @@ static inline void       swapfunc(char *, char *, long, int);
+ 	        *pj++ = t;                              \
+ 	} while (--i > 0);
+ 
+-#define SWAPINIT(a, es) swaptype = ((char *)a - (char *)0) % sizeof(long) || \
++#define SWAPINIT(a, es) swaptype = (uintptr_t)(a) % sizeof(long) || \
+ 	es % sizeof(long) ? 2 : es == sizeof(long)? 0 : 1;
+ 
+ static inline void
+diff --git a/bsd/sys/vnode_internal.h b/bsd/sys/vnode_internal.h
+index cb5aa48..1e30c03 100644
+--- a/bsd/sys/vnode_internal.h
++++ b/bsd/sys/vnode_internal.h
+@@ -400,7 +400,7 @@ extern struct vnodeop_desc *vnodeop_descs[];
+  * you might want to consult Intrisics.h's XtOffset{,Of,To}.
+  */
+ #define VOPARG_OFFSET(p_type, field) \
+-	((int) (((char *) (&(((p_type)NULL)->field))) - ((char *) NULL)))
++	((int)__builtin_offsetof(__typeof__(*((p_type)NULL)), field))
+ #define VOPARG_OFFSETOF(s_type, field) \
+ 	VOPARG_OFFSET(s_type*,field)
+ #define VOPARG_OFFSETTO(S_TYPE, S_OFFSET, STRUCT_P) \

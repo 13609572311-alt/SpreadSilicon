@@ -1,0 +1,78 @@
+diff --git a/pexpert/arm/pe_identify_machine.c b/pexpert/arm/pe_identify_machine.c
+index f5939d5..b5ba95f 100644
+--- a/pexpert/arm/pe_identify_machine.c
++++ b/pexpert/arm/pe_identify_machine.c
+@@ -182,7 +184,12 @@ vm_offset_t
+ pe_arm_get_soc_base_phys(void)
+ {
+ 	DTEntry         entryP;
++#if defined(ARM_BOARD_CONFIG_SC9832E)
++	void const      *ranges_prop;
++	uint64_t        ranges[3];
++#else
+ 	uintptr_t const *ranges_prop;
++#endif
+ 	uint32_t        prop_size;
+ 	char const      *tmpStr;
+ 
+@@ -192,8 +199,21 @@ pe_arm_get_soc_base_phys(void)
+ 			strlcpy(gPESoCDeviceTypeBuffer, tmpStr, SOC_DEVICE_TYPE_BUFFER_SIZE);
+ 			gPESoCDeviceType = gPESoCDeviceTypeBuffer;
+ 
++#if defined(ARM_BOARD_CONFIG_SC9832E)
++			if (SecureDTGetProperty(entryP, "ranges", &ranges_prop, &prop_size) != kSuccess ||
++			    prop_size != sizeof(ranges)) {
++				panic("invalid arm-io address translation");
++			}
++			memcpy(ranges, ranges_prop, sizeof(ranges));
++			if (!ranges[2] || ranges[1] > UINT32_MAX ||
++			    ranges[2] - 1 > UINT32_MAX - ranges[1]) {
++				panic("arm-io physical range exceeds address space");
++			}
++			gPESoCBasePhys = (vm_offset_t)ranges[1];
++#else
+ 			SecureDTGetProperty(entryP, "ranges", (void const **)&ranges_prop, &prop_size);
+ 			gPESoCBasePhys = *(ranges_prop + 1);
++#endif
+ 		}
+ 		return gPESoCBasePhys;
+ 	}
+@@ -525,6 +545,7 @@ pe_arm_init_debug(void *args)
+ 	}
+ }
+ 
++#if !defined(ARM_BOARD_CONFIG_SC9832E)
+ static uint32_t
+ pe_arm_map_interrupt_controller(void)
+ {
+@@ -565,6 +586,7 @@ pe_arm_map_interrupt_controller(void)
+ 
+ 	return 1;
+ }
++#endif
+ 
+ uint32_t
+ pe_arm_init_interrupts(void *args)
+@@ -572,11 +594,13 @@ pe_arm_init_interrupts(void *args)
+ 	kprintf("pe_arm_init_interrupts: args: %p\n", args);
+ 
+ 	/* Set up mappings for interrupt controller and possibly timers (if they haven't been set up already) */
++#if !defined(ARM_BOARD_CONFIG_SC9832E)
+ 	if (args != NULL) {
+ 		if (!pe_arm_map_interrupt_controller()) {
+ 			return 0;
+ 		}
+ 	}
++#endif
+ 
+ 	return pe_arm_init_timer(args);
+ }
+@@ -616,7 +640,7 @@ pe_arm_init_timer(void *args)
+ 		tbd_funcs = &t8002_funcs;
+ 	} else
+ #endif /* ARM_BOARD_CLASS_T8002 */
+-#if defined(__arm64__)
++#if defined(__arm64__) || defined(ARM_BOARD_CONFIG_SC9832E)
+ 	tbd_funcs = &empty_funcs;
+ #else
+ 	return 0;

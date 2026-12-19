@@ -1,0 +1,1167 @@
+diff --git a/bsd/conf/files b/bsd/conf/files
+--- a/bsd/conf/files
++++ b/bsd/conf/files
+@@ -473,2 +473,3 @@
+ bsd/kern/subr_log.c			standard
++bsd/kern/sprd_user_crash_log.c		standard
+ bsd/kern/subr_prf.c			standard
+diff --git a/bsd/kern/sprd_user_crash_log.c b/bsd/kern/sprd_user_crash_log.c
+new file mode 100644
+--- /dev/null
++++ b/bsd/kern/sprd_user_crash_log.c
+@@ -0,0 +1,233 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++#include <console/sprd_graphics_console.h>
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/fcntl.h>
++#include <sys/mount.h>
++#include <sys/namei.h>
++#include <sys/uio.h>
++#include <sys/vnode.h>
++#include <IOKit/IOLib.h>
++#include <kern/clock.h>
++#include <kern/locks.h>
++#include <kern/startup.h>
++#include <kern/thread_call.h>
++#include <libkern/libkern.h>
++#include <pexpert/device_tree.h>
++#include <pexpert/pexpert.h>
++
++#define TRACE_FILE_LIMIT (32 * 1024 * 1024)
++
++struct apfs_trace {
++	thread_call_t worker;
++	char path[256];
++	char *queue;
++	char *batch;
++	size_t capacity, batch_capacity;
++	size_t head, size;
++	uint64_t dropped;
++	int last_error;
++	bool armed;
++};
++
++static LCK_GRP_DECLARE(trace_group, "sprd_apfs_trace");
++static LCK_SPIN_DECLARE(trace_lock, &trace_group);
++static char trace_mount[128];
++static char crash_queue[32 * 1024], crash_batch[4 * 1024];
++static struct apfs_trace user_crash_trace = {
++	.queue = crash_queue, .capacity = sizeof(crash_queue),
++	.batch = crash_batch, .batch_capacity = sizeof(crash_batch),
++};
++
++static uint64_t
++crash_log_time_us(void)
++{
++	uint64_t ns;
++	absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
++	return ns / 1000;
++}
++
++static void
++trace_schedule(struct apfs_trace *trace, unsigned delay_ms)
++{
++	uint64_t deadline;
++	clock_interval_to_deadline(delay_ms, NSEC_PER_MSEC, &deadline);
++	thread_call_enter_delayed(trace->worker, deadline);
++}
++
++static int
++trace_append(struct apfs_trace *trace, size_t length)
++{
++	vnode_t root = vfs_rootvnode();
++	if (!root) {
++		return ENXIO;
++	}
++	vnode_put(root);
++	vfs_context_t context = vfs_context_kernel();
++	vnode_t data;
++	int error = vnode_lookup(trace_mount, VNODE_LOOKUP_NOFOLLOW, &data, context);
++	if (error) {
++		return error;
++	}
++	mount_t mount = vnode_mount(data);
++	if (!vnode_isvroot(data) || vnode_vfsisrdonly(data) ||
++	    strcmp(vfs_statfs(mount)->f_mntonname, trace_mount) ||
++	    strcmp(vfs_statfs(mount)->f_fstypename, "apfs")) {
++		vnode_put(data);
++		return ENXIO;
++	}
++	vnode_t file;
++	const int flags = FWRITE | O_CREAT | O_NOFOLLOW;
++	error = vnode_open(trace->path, flags, 0600, 0, &file, context);
++	if (!error) {
++		struct vnode_attr attr;
++		VATTR_INIT(&attr);
++		VATTR_WANTED(&attr, va_data_size);
++		error = vnode_isreg(file) && vnode_mount(file) == mount ?
++		    vnode_getattr(file, &attr, context) : EINVAL;
++		if (!error && VATTR_IS_SUPPORTED(&attr, va_data_size) && attr.va_data_size + length > TRACE_FILE_LIMIT) {
++			VATTR_INIT(&attr);
++			VATTR_SET(&attr, va_data_size, 0);
++			error = vnode_setattr(file, &attr, context);
++			if (!error) {
++				IOLog("APFS trace: %s reached its size limit and restarted\n", trace->path);
++			}
++		}
++		if (!error) {
++			error = vn_rdwr(UIO_WRITE, file, trace->batch, (int)length, 0, UIO_SYSSPACE,
++			    IO_APPEND | IO_UNIT, vfs_context_ucred(context), NULL, vfs_context_proc(context));
++		}
++		int close_error = vnode_close(file, FWRITE, context);
++		if (close_error) {
++			IOLog("APFS trace: %s close error=%d\n", trace->path, close_error);
++		}
++	}
++	vnode_put(data);
++	return error;
++}
++
++static void
++trace_flush(thread_call_param_t arg, __unused thread_call_param_t unused)
++{
++	struct apfs_trace *trace = arg;
++	lck_spin_lock(&trace_lock);
++	size_t length = MIN(trace->size, trace->batch_capacity - 96);
++	size_t first = MIN(length, trace->capacity - trace->head);
++	uint64_t dropped = trace->dropped;
++	memcpy(trace->batch, trace->queue + trace->head, first);
++	memcpy(trace->batch + first, trace->queue, length - first);
++	while (length && trace->batch[length - 1] != '\n') {
++		--length;
++	}
++	lck_spin_unlock(&trace_lock);
++
++	size_t batch_bytes = length;
++	if (dropped) {
++		batch_bytes += (size_t)snprintf(trace->batch + length, trace->batch_capacity - length,
++		    "\nAPFS trace: %llu records dropped while the queue was full\n", dropped);
++	}
++	int error = trace_append(trace, batch_bytes);
++	if (error != trace->last_error) {
++		IOLog("APFS trace: %s append ret=%d pending_bytes=%lu\n", trace->path, error, (unsigned long)length);
++		trace->last_error = error;
++	}
++
++	lck_spin_lock(&trace_lock);
++	if (!error) {
++		trace->head = (trace->head + length) % trace->capacity;
++		trace->size -= length;
++		trace->dropped -= dropped;
++	}
++	bool again = trace->size != 0;
++	trace->armed = again;
++	lck_spin_unlock(&trace_lock);
++	if (again) {
++		trace_schedule(trace, error ? 1000 : 10);
++	}
++}
++
++static void
++trace_enqueue(struct apfs_trace *trace, const char *line, size_t length)
++{
++	if (!trace->worker) {
++		return;
++	}
++	lck_spin_lock(&trace_lock);
++	if (length > trace->capacity - trace->size) {
++		trace->dropped++;
++		lck_spin_unlock(&trace_lock);
++		return;
++	}
++	size_t tail = (trace->head + trace->size) % trace->capacity;
++	size_t first = MIN(length, trace->capacity - tail);
++	memcpy(trace->queue + tail, line, first);
++	memcpy(trace->queue, line + first, length - first);
++	trace->size += length;
++	bool schedule = !trace->armed;
++	trace->armed = true;
++	lck_spin_unlock(&trace_lock);
++	if (schedule) {
++		trace_schedule(trace, 50);
++	}
++}
++
++void
++sprd_user_crash_log(const char *format, ...)
++{
++	if (!user_crash_trace.worker) {
++		return;
++	}
++	char line[1024];
++	size_t prefix = (size_t)snprintf(line, sizeof(line), "uptime_us=%llu ", crash_log_time_us());
++	va_list args;
++	va_start(args, format);
++	int n = vsnprintf(line + prefix, sizeof(line) - prefix - 1, format, args);
++	va_end(args);
++	if (n <= 0) {
++		return;
++	}
++	size_t length = MIN(prefix + (size_t)n, sizeof(line) - 2);
++	for (size_t i = prefix; i < length; ++i) {
++		if (line[i] == '\n' || line[i] == '\r') {
++			line[i] = ' ';
++		}
++	}
++	line[length++] = '\n';
++	trace_enqueue(&user_crash_trace, line, length);
++}
++
++static void
++trace_init_file(struct apfs_trace *trace, DTEntry entry, const char *property, unsigned mount_size)
++{
++	const void *path;
++	unsigned path_size;
++	if (SecureDTGetProperty(entry, property, &path, &path_size) != kSuccess ||
++	    path_size <= mount_size || path_size > sizeof(trace->path) ||
++	    ((const char *)path)[path_size - 1] != 0 ||
++	    strncmp(path, trace_mount, mount_size - 1) || ((const char *)path)[mount_size - 1] != '/') {
++		return;
++	}
++	memcpy(trace->path, path, path_size);
++	trace->worker = thread_call_allocate_with_options(trace_flush, trace,
++	    THREAD_CALL_PRIORITY_LOW, THREAD_CALL_OPTIONS_ONCE);
++}
++
++static void
++trace_init(void)
++{
++	if (!PE_parse_boot_argn("user_crash_log", NULL, 0)) {
++		return;
++	}
++	DTEntry entry;
++	const void *mount;
++	unsigned mount_size;
++	if (SecureDTLookupEntry(NULL, "/arm-io", &entry) != kSuccess ||
++	    SecureDTGetProperty(entry, "user-crash-log-data-mount", &mount, &mount_size) != kSuccess ||
++	    mount_size < 2 || mount_size > sizeof(trace_mount) ||
++	    ((const char *)mount)[mount_size - 1] != 0) {
++		return;
++	}
++	memcpy(trace_mount, mount, mount_size);
++	trace_init_file(&user_crash_trace, entry, "user-crash-log-path", mount_size);
++}
++STARTUP(THREAD_CALL, STARTUP_RANK_LAST, trace_init);
+diff --git a/iokit/Kernel/IOPlatformExpert.cpp b/iokit/Kernel/IOPlatformExpert.cpp
+index 8e99e4d..5973e4c 100644
+--- a/iokit/Kernel/IOPlatformExpert.cpp
++++ b/iokit/Kernel/IOPlatformExpert.cpp
+@@ -62,6 +62,9 @@ extern "C" {
+ #include <pexpert/pexpert.h>
+ #include <uuid/uuid.h>
+ #include <sys/sysctl.h>
++#if XNU_SPRD_GRAPHICS_CONSOLE
++#include <console/sprd_graphics_console.h>
++#endif
+ }
+ 
+ #define kShutdownTimeout    30 //in secs
+@@ -411,6 +414,26 @@ IOReturn
+ IOPlatformExpert::setConsoleInfo( PE_Video * consoleInfo,
+     unsigned int op)
+ {
++#if XNU_SPRD_GRAPHICS_CONSOLE
++	if (sprd_graphics_controls_console()) {
++		if (consoleInfo) {
++			return kIOReturnUnsupported;
++		}
++		switch (op) {
++		case kPEReleaseScreen:
++		case kPEDisableScreen:
++		case kPEGraphicsMode:
++			return sprd_graphics_set_console(false) ? kIOReturnSuccess : kIOReturnNotReady;
++		case kPEAcquireScreen:
++		case kPEEnableScreen:
++		case kPETextMode:
++		case kPETextScreen:
++			return sprd_graphics_set_console(true) ? kIOReturnSuccess : kIOReturnNotReady;
++		default:
++			return kIOReturnUnsupported;
++		}
++	}
++#endif
+ 	return PE_initialize_console( consoleInfo, op );
+ }
+ 
+@@ -880,6 +903,10 @@ IOShutdownNotificationsTimedOut(
+ {
+ #if !defined(__x86_64__)
+ 	/* 30 seconds has elapsed - panic */
++	IOPMrootDomain *pmRootDomain = IOService::getPMRootDomain();
++	if (pmRootDomain) {
++		pmRootDomain->panicWithShutdownLog((uint32_t)(uintptr_t)p1 * 1000);
++	}
+ 	panic("Halt/Restart Timed Out");
+ 
+ #else /* !defined(__x86_64__) */
+@@ -1082,6 +1109,9 @@ PEHaltRestartInternal(unsigned int type, uint32_t details)
+ 			// Only call the kPEPanicBegin callout once
+ 			if (!panic_begin_called) {
+ 				panic_begin_called = TRUE;
++#if XNU_SPRD_GRAPHICS_CONSOLE
++				sprd_graphics_panic();
++#endif
+ 				IOCPURunPlatformPanicActions(type, details);
+ 			}
+ 		}
+diff --git a/osfmk/conf/files.arm b/osfmk/conf/files.arm
+index dab859c..eb541b5 100644
+--- a/osfmk/conf/files.arm
++++ b/osfmk/conf/files.arm
+@@ -79,3 +79,5 @@ osfmk/OPTIONS/hi_res_clock	optional hi_res_clock
+ osfmk/arm/kpc_arm.c		optional kpc
+ 
+ osfmk/arm/monotonic_arm.c optional monotonic
++
++osfmk/console/sprd_graphics_console.c optional video_console
+diff --git a/osfmk/console/Makefile b/osfmk/console/Makefile
+index 59e0027..f8e6cea 100644
+--- a/osfmk/console/Makefile
++++ b/osfmk/console/Makefile
+@@ -9,6 +9,7 @@ include $(MakeInc_def)
+ DATAFILES =
+ 
+ PRIVATE_DATAFILES = \
++	sprd_graphics_console.h \
+ 	video_console.h \
+ 	serial_protos.h
+ 
+diff --git a/osfmk/console/sprd_graphics_console.c b/osfmk/console/sprd_graphics_console.c
+new file mode 100644
+index 0000000..b535b35
+--- /dev/null
++++ b/osfmk/console/sprd_graphics_console.c
+@@ -0,0 +1,621 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#include <console/sprd_graphics_console.h>
++
++#if defined(XNU_SPRD_GRAPHICS_CONSOLE) && XNU_SPRD_GRAPHICS_CONSOLE
++#include <arm/caches_internal.h>
++#include <kern/debug.h>
++#include <kern/clock.h>
++#include <kern/locks.h>
++#include <kern/startup.h>
++#include <pexpert/pexpert.h>
++#include <machine/machine_routines.h>
++#include <pexpert/device_tree.h>
++#include <string.h>
++
++#define DPU_CTRL 0x0004
++#define DPU_BACKGROUND 0x001c
++#define DPU_LAYERS 0x0020
++#define DPU_LAYER_STRIDE 0x30
++#define DPU_LAYER_ADDRESS 0x00
++#define DPU_LAYER_CONTROL 0x10
++#define DPU_LAYER_SIZE 0x14
++#define DPU_LAYER_PITCH 0x18
++#define DPU_LAYER_POSITION 0x1c
++#define DPU_LAYER_ALPHA 0x20
++#define DPU_LAYER_CROP_START 0x2c
++#define DPU_HARDWARE_LAYERS 6
++#define DPU_INT_ENABLE 0x0160
++#define DPU_INT_CLEAR 0x0164
++#define DPU_INT_STATUS 0x0168
++#define DPU_INT_RAW 0x016c
++#define DPU_MMU_ENABLE 0x0800
++#define DPU_MMU_UPDATE 0x0804
++#define DPU_MMU_FIRST_VPN 0x0808
++#define DPU_MMU_VPN_RANGE 0x080c
++#define DPU_MMU_FIRST_PPN 0x0810
++#define DPU_MMU_DEFAULT_PPN 0x0814
++#define DPU_MMU_ENABLE_BYPASS 0x13U
++#define DPU_RUN (1U << 0)
++#define DPU_COMMAND_MODE (1U << 2)
++#define DPU_DONE (1U << 0)
++#define DPU_TE (1U << 1)
++#define DPU_UNDERFLOW (1U << 2)
++#define DPU_LAYER_ENABLE (1U << 0)
++#define DPU_LAYER_FORMAT_MASK (15U << 4)
++#define DPU_LAYER_ARGB8888 (2U << 4)
++
++static vm_offset_t dpu_base;
++static vm_offset_t framebuffer;
++static unsigned framebuffer_size;
++static uint32_t framebuffer_width;
++static uint32_t framebuffer_height;
++static uint32_t framebuffer_rowbytes;
++static void *graphics_context;
++static sprd_graphics_signal_t graphics_signal;
++static unsigned graphics_signal_inflight;
++static bool graphics_owned;
++static uint32_t retain_console;
++static uint64_t graphics_sequence;
++static uint64_t framebuffer_physical;
++static uint64_t dram_base;
++static uint64_t active_page_table;
++static uint32_t console_control;
++static uint32_t console_background;
++static uint64_t timeout_ticks;
++static uint32_t interrupt_id;
++static bool frame_in_flight;
++static bool interrupts_started;
++static bool configured;
++static uint32_t interrupt_mask = DPU_DONE | DPU_TE | DPU_UNDERFLOW;
++static bool graphics_faulted;
++static bool quiescing;
++static LCK_GRP_DECLARE(display_group, "sprd_display");
++static LCK_SPIN_DECLARE(display_lock, &display_group);
++static LCK_MTX_DECLARE(display_owner_lock, &display_group);
++
++static boolean_t
++display_lock_irqsave(void)
++{
++	boolean_t enabled = ml_set_interrupts_enabled(FALSE);
++	lck_spin_lock(&display_lock);
++	return enabled;
++}
++
++static void
++display_unlock_irqrestore(boolean_t enabled)
++{
++	lck_spin_unlock(&display_lock);
++	ml_set_interrupts_enabled(enabled);
++}
++
++static uint32_t
++read_register(uint32_t offset)
++{
++	return *(volatile uint32_t *)(dpu_base + offset);
++}
++
++static void
++write_register(uint32_t offset, uint32_t value)
++{
++	*(volatile uint32_t *)(dpu_base + offset) = value;
++	__asm__ volatile("dsb sy" ::: "memory");
++}
++
++static uint64_t
++counter(void)
++{
++	uint32_t low, high;
++	__asm__ volatile("isb\n\tmrrc p15, 0, %0, %1, c14" : "=r" (low), "=r" (high) :: "memory");
++	return ((uint64_t)high << 32) | low;
++}
++
++struct graphics_notification {
++	sprd_graphics_signal_t signal;
++	void *context;
++	uint32_t status;
++	uint64_t sequence;
++};
++
++static struct graphics_notification
++handle_status(uint32_t status)
++{
++	write_register(DPU_INT_CLEAR, status);
++	uint32_t faults = status & (DPU_UNDERFLOW | SPRD_GRAPHICS_MMU_FAULTS);
++	if (faults) {
++		interrupt_mask &= ~faults;
++		if (interrupts_started) {
++			write_register(DPU_INT_ENABLE, interrupt_mask);
++		}
++	}
++	if (status & DPU_DONE) {
++		frame_in_flight = false;
++	}
++	if (status && graphics_signal) {
++		graphics_signal_inflight++;
++		return (struct graphics_notification){graphics_signal, graphics_context, status, graphics_sequence};
++	}
++	return (struct graphics_notification){0};
++}
++
++static void
++deliver_notification(struct graphics_notification notification)
++{
++	if (notification.signal) {
++		notification.signal(notification.context, notification.status, mach_absolute_time(), notification.sequence);
++		boolean_t enabled = display_lock_irqsave();
++		graphics_signal_inflight--;
++		display_unlock_irqrestore(enabled);
++	}
++}
++
++static bool
++wait_frame(void)
++{
++	uint64_t start = counter();
++	for (;;) {
++		boolean_t enabled = display_lock_irqsave();
++		uint32_t status = read_register(DPU_INT_RAW);
++		struct graphics_notification notification = {0};
++		if (frame_in_flight && (status & DPU_DONE)) {
++			notification = handle_status(status & (DPU_DONE | DPU_UNDERFLOW | SPRD_GRAPHICS_MMU_FAULTS));
++		}
++		bool done = !frame_in_flight;
++		bool timed_out = !done && counter() - start >= timeout_ticks;
++		if (timed_out) {
++			write_register(DPU_INT_ENABLE, 0);
++			framebuffer = 0;
++			graphics_faulted = true;
++		}
++		display_unlock_irqrestore(enabled);
++		deliver_notification(notification);
++		if (done || timed_out) {
++			return done;
++		}
++		__asm__ volatile("yield");
++	}
++}
++
++static bool
++poll_done(void)
++{
++	uint64_t start = counter();
++	while (!(read_register(DPU_INT_RAW) & DPU_DONE)) {
++		if (counter() - start >= timeout_ticks) {
++			write_register(DPU_INT_ENABLE, 0);
++			framebuffer = 0;
++			graphics_faulted = true;
++			return false;
++		}
++	}
++	frame_in_flight = false;
++	return true;
++}
++
++static void
++submit_frame(void)
++{
++	write_register(DPU_INT_CLEAR, DPU_DONE);
++	frame_in_flight = true;
++	write_register(DPU_CTRL, read_register(DPU_CTRL) | DPU_RUN);
++}
++
++static void
++program_layer(uint32_t index, const struct sprd_graphics_layer *layer)
++{
++	uint32_t base = DPU_LAYERS + index * DPU_LAYER_STRIDE;
++	if (layer->control) {
++		write_register(base + DPU_LAYER_ADDRESS, layer->address);
++		write_register(base + DPU_LAYER_SIZE, layer->size);
++		write_register(base + DPU_LAYER_PITCH, layer->pitch);
++		write_register(base + DPU_LAYER_POSITION, layer->position);
++		write_register(base + DPU_LAYER_ALPHA, 0xff);
++		write_register(base + DPU_LAYER_CROP_START, layer->crop_start);
++	}
++	write_register(base + DPU_LAYER_CONTROL, layer->control);
++}
++
++static void
++restore_console(void)
++{
++	const struct sprd_graphics_layer layer = {
++		.address = (uint32_t)(framebuffer_physical - dram_base),
++		.control = console_control,
++		.size = (framebuffer_height << 16) | framebuffer_width,
++		.pitch = framebuffer_rowbytes / sizeof(uint32_t),
++	};
++	write_register(DPU_BACKGROUND, console_background);
++	for (uint32_t index = 1; index < DPU_HARDWARE_LAYERS; ++index) {
++		write_register(DPU_LAYERS + index * DPU_LAYER_STRIDE + DPU_LAYER_CONTROL, 0);
++	}
++	program_layer(0, &layer);
++}
++
++static void
++submit_console_frame(void)
++{
++	// Console writes must reach physical memory before the display DMA starts.
++	CleanPoC_DcacheRegion_Force(framebuffer, framebuffer_size);
++	submit_frame();
++}
++
++void
++sprd_graphics_console_bind(vm_offset_t address, uint64_t physical, uint32_t width,
++    uint32_t height, uint32_t rowbytes, uint32_t depth)
++{
++	DTEntry entry, bus;
++	void const *property;
++	unsigned int size;
++	uint64_t regions[2], ranges[3];
++	uint32_t timeout_us;
++	uint32_t frequency;
++	// The firmware handoff runs on the boot CPU before interrupt registration.
++	if (!__atomic_load_n(&configured, __ATOMIC_ACQUIRE)) {
++		PE_parse_boot_argn("sprd_display_console", &retain_console, sizeof(retain_console));
++		if (SecureDTLookupEntry(NULL, "/arm-io/dpu", &entry) != kSuccess) {
++			return;
++		}
++		if (SecureDTGetProperty(entry, "compatible", &property, &size) != kSuccess ||
++		    size != sizeof("sprd,dpu-lite-r1p0") || memcmp(property, "sprd,dpu-lite-r1p0", size)) {
++			panic("SprdGraphicsConsole: unsupported display controller");
++		}
++		if (SecureDTGetProperty(entry, "reg", &property, &size) != kSuccess || size != sizeof(regions)) {
++			panic("SprdGraphicsConsole: invalid register resource");
++		}
++		memcpy(regions, property, size);
++		if (SecureDTLookupEntry(NULL, "/arm-io", &bus) != kSuccess ||
++		    SecureDTGetProperty(bus, "ranges", &property, &size) != kSuccess || size != sizeof(ranges)) {
++			panic("SprdGraphicsConsole: invalid bus address translation");
++		}
++		memcpy(ranges, property, size);
++		if (regions[1] < DPU_MMU_DEFAULT_PPN + sizeof(uint32_t) || regions[0] < ranges[0] ||
++		    regions[0] - ranges[0] > ranges[2] || regions[1] > ranges[2] - (regions[0] - ranges[0]) ||
++		    ranges[1] > UINT32_MAX || regions[1] > UINT32_MAX ||
++		    regions[0] - ranges[0] > UINT32_MAX - ranges[1] ||
++		    regions[1] - 1 > UINT32_MAX - (ranges[1] + regions[0] - ranges[0])) {
++			panic("SprdGraphicsConsole: register resource outside bus");
++		}
++		if (SecureDTGetProperty(entry, "interrupt", &property, &size) != kSuccess || size != sizeof(interrupt_id)) {
++			panic("SprdGraphicsConsole: missing interrupt");
++		}
++		memcpy(&interrupt_id, property, size);
++		if (SecureDTGetProperty(entry, "frame-timeout-us", &property, &size) != kSuccess || size != sizeof(timeout_us)) {
++			panic("SprdGraphicsConsole: missing completion timeout");
++		}
++		memcpy(&timeout_us, property, size);
++		__asm__ volatile("mrc p15, 0, %0, c14, c0, 0" : "=r" (frequency));
++		if (!timeout_us || !frequency) {
++			panic("SprdGraphicsConsole: invalid completion timeout");
++		}
++		timeout_ticks = (uint64_t)frequency * timeout_us / 1000000;
++		dpu_base = ml_io_map((vm_offset_t)(ranges[1] + regions[0] - ranges[0]), (vm_size_t)regions[1]);
++		if (!dpu_base || !timeout_ticks) {
++			panic("SprdGraphicsConsole: display resource mapping failed");
++		}
++		write_register(DPU_INT_ENABLE, 0);
++		// Firmware leaves DONE latched after its final completed command transfer.
++		if (!poll_done()) {
++			return;
++		}
++		DTEntry chosen;
++		if (SecureDTLookupEntry(NULL, "/chosen", &chosen) != kSuccess ||
++		    SecureDTGetProperty(chosen, "dram-base", &property, &size) != kSuccess ||
++		    size != sizeof(dram_base)) {
++			panic("SprdGraphicsConsole: missing DRAM address translation");
++		}
++		memcpy(&dram_base, property, size);
++		console_control = read_register(DPU_LAYERS + DPU_LAYER_CONTROL);
++		console_background = read_register(DPU_BACKGROUND);
++		if (!(read_register(DPU_CTRL) & DPU_COMMAND_MODE) || read_register(DPU_MMU_ENABLE) ||
++		    !(console_control & DPU_LAYER_ENABLE) ||
++		    (console_control & DPU_LAYER_FORMAT_MASK) != DPU_LAYER_ARGB8888 ||
++		    read_register(DPU_LAYERS + DPU_LAYER_SIZE) != ((height << 16) | width) ||
++		    read_register(DPU_LAYERS + DPU_LAYER_PITCH) != rowbytes / sizeof(uint32_t) ||
++		    physical < dram_base || physical - dram_base != read_register(DPU_LAYERS + DPU_LAYER_ADDRESS)) {
++			panic("SprdGraphicsConsole: firmware framebuffer configuration mismatch");
++		}
++		framebuffer_physical = physical;
++	}
++	boolean_t enabled = display_lock_irqsave();
++	if (graphics_faulted) {
++		display_unlock_irqrestore(enabled);
++		return;
++	}
++	if (!physical) {
++		physical = framebuffer_physical;
++	}
++	if (!address || physical < dram_base || physical > UINT32_MAX || depth != 32 ||
++	    !width || !height || width > UINT16_MAX || height > UINT16_MAX || rowbytes % sizeof(uint32_t) || rowbytes / sizeof(uint32_t) < width ||
++	    rowbytes > UINT32_MAX / height || rowbytes * height - 1 > UINT32_MAX - address ||
++	    rowbytes * height - 1 > UINT32_MAX - physical) {
++		panic("SprdGraphicsConsole: invalid console framebuffer");
++	}
++	// The firmware framebuffer stays in the bypass region outside the display IOVA aperture.
++	uint64_t console_offset = physical - dram_base;
++	if (console_offset < SPRD_GRAPHICS_IOVA_BASE + SPRD_GRAPHICS_IOVA_SIZE &&
++	    console_offset + (uint64_t)rowbytes * height > SPRD_GRAPHICS_IOVA_BASE) {
++		panic("SprdGraphicsConsole: console framebuffer overlaps the display IOVA aperture");
++	}
++	framebuffer = address;
++	framebuffer_physical = physical;
++	framebuffer_size = rowbytes * height;
++	framebuffer_width = width;
++	framebuffer_height = height;
++	framebuffer_rowbytes = rowbytes;
++	__atomic_store_n(&configured, true, __ATOMIC_RELEASE);
++	if (!graphics_owned && !frame_in_flight) {
++		restore_console();
++	}
++	display_unlock_irqrestore(enabled);
++}
++
++void
++sprd_graphics_console_flush(bool poll)
++{
++	if (!__atomic_load_n(&configured, __ATOMIC_ACQUIRE)) {
++		return;
++	}
++	if (panic_active() || (poll && debug_mode_active())) {
++		// Debugger and panic execution can suspend a CPU holding the display lock.
++		if (framebuffer && (!graphics_owned || panic_active())) {
++			write_register(DPU_INT_ENABLE, 0);
++			if (!frame_in_flight || poll_done()) {
++				restore_console();
++				submit_console_frame();
++				if (poll_done() && interrupts_started && !panic_active()) {
++					write_register(DPU_INT_CLEAR, DPU_DONE | DPU_TE);
++					write_register(DPU_INT_ENABLE, interrupt_mask);
++				}
++			}
++		}
++		return;
++	}
++
++	boolean_t enabled = ml_set_interrupts_enabled(FALSE);
++	if (poll) {
++		if (!lck_spin_try_lock(&display_lock)) {
++			ml_set_interrupts_enabled(enabled);
++			return;
++		}
++	} else {
++		lck_spin_lock(&display_lock);
++	}
++	if (!framebuffer || graphics_owned || quiescing) {
++		display_unlock_irqrestore(enabled);
++		return;
++	}
++	bool wait = !interrupts_started || poll;
++	if (wait) {
++		quiescing = true;
++	} else if (retain_console && graphics_context && !frame_in_flight) {
++		submit_console_frame();
++	}
++	display_unlock_irqrestore(enabled);
++
++	if (wait) {
++		if (wait_frame()) {
++			enabled = display_lock_irqsave();
++			submit_console_frame();
++			display_unlock_irqrestore(enabled);
++			wait_frame();
++		}
++		enabled = display_lock_irqsave();
++		quiescing = false;
++		display_unlock_irqrestore(enabled);
++	}
++}
++
++static void
++display_interrupt(void *context)
++{
++	(void)context;
++	boolean_t enabled = display_lock_irqsave();
++	uint32_t status = read_register(DPU_INT_STATUS);
++	struct graphics_notification notification = handle_status(status);
++	if ((status & DPU_TE) && framebuffer && !frame_in_flight && !graphics_owned &&
++	    !quiescing && !(retain_console && graphics_context)) {
++		submit_console_frame();
++	}
++	display_unlock_irqrestore(enabled);
++	deliver_notification(notification);
++}
++
++bool
++sprd_graphics_console_start_interrupts(sprd_graphics_spi_register_t register_spi)
++{
++	boolean_t enabled = display_lock_irqsave();
++	if (!__atomic_load_n(&configured, __ATOMIC_RELAXED) || graphics_faulted) {
++		display_unlock_irqrestore(enabled);
++		return false;
++	}
++	quiescing = true;
++	display_unlock_irqrestore(enabled);
++	int32_t result = wait_frame() ? register_spi(interrupt_id, false, display_interrupt, NULL, NULL, NULL) : -1;
++	enabled = display_lock_irqsave();
++	if (result == 0) {
++		write_register(DPU_INT_CLEAR, DPU_DONE | DPU_TE | DPU_UNDERFLOW);
++		interrupts_started = true;
++		write_register(DPU_INT_ENABLE, interrupt_mask);
++	}
++	quiescing = false;
++	display_unlock_irqrestore(enabled);
++	return result == 0;
++}
++
++bool
++sprd_graphics_attach(void *context, sprd_graphics_signal_t signal)
++{
++	boolean_t enabled = display_lock_irqsave();
++	bool ready = framebuffer && interrupts_started && !quiescing && !graphics_context && context && signal;
++	if (ready) {
++		graphics_context = context;
++		graphics_signal = signal;
++	}
++	display_unlock_irqrestore(enabled);
++	return ready;
++}
++
++bool
++sprd_graphics_controls_console(void)
++{
++	boolean_t enabled = display_lock_irqsave();
++	bool attached = graphics_context != NULL;
++	display_unlock_irqrestore(enabled);
++	return attached;
++}
++
++bool
++sprd_graphics_set_console(bool enable)
++{
++	lck_mtx_lock(&display_owner_lock);
++	boolean_t enabled = display_lock_irqsave();
++	if (!graphics_context || panic_active() || graphics_faulted) {
++		display_unlock_irqrestore(enabled);
++		lck_mtx_unlock(&display_owner_lock);
++		return false;
++	}
++	if (retain_console && !enable) {
++		display_unlock_irqrestore(enabled);
++		lck_mtx_unlock(&display_owner_lock);
++		return true;
++	}
++	if (quiescing) {
++		display_unlock_irqrestore(enabled);
++		lck_mtx_unlock(&display_owner_lock);
++		return false;
++	}
++	quiescing = true;
++	display_unlock_irqrestore(enabled);
++	bool ready = !enable || wait_frame();
++	bool changed = ready && vc_sprd_graphics_pause(!enable);
++	enabled = display_lock_irqsave();
++	if (changed) {
++		graphics_owned = !enable;
++		if (enable) {
++			restore_console();
++		}
++	}
++	quiescing = false;
++	display_unlock_irqrestore(enabled);
++	lck_mtx_unlock(&display_owner_lock);
++	return changed;
++}
++
++bool
++sprd_graphics_mode(uint32_t *width, uint32_t *height, uint64_t *dram)
++{
++	boolean_t enabled = display_lock_irqsave();
++	bool ready = framebuffer != 0;
++	if (ready) {
++		*width = framebuffer_width;
++		*height = framebuffer_height;
++		*dram = dram_base;
++	}
++	display_unlock_irqrestore(enabled);
++	return ready;
++}
++
++kern_return_t
++sprd_graphics_submit(void *context, const struct sprd_graphics_layer *layers, uint32_t background,
++    uint64_t page_table, uint64_t default_page, uint64_t *sequence)
++{
++	boolean_t enabled = display_lock_irqsave();
++	if (context != graphics_context || !framebuffer || panic_active()) {
++		display_unlock_irqrestore(enabled);
++		return KERN_FAILURE;
++	}
++	bool acquire = !graphics_owned && !retain_console;
++	display_unlock_irqrestore(enabled);
++	if (acquire && !sprd_graphics_set_console(false)) {
++		return KERN_RESOURCE_SHORTAGE;
++	}
++	enabled = display_lock_irqsave();
++	if (context != graphics_context || !framebuffer || panic_active()) {
++		display_unlock_irqrestore(enabled);
++		return KERN_FAILURE;
++	}
++	if (quiescing || frame_in_flight || (!graphics_owned && !retain_console)) {
++		display_unlock_irqrestore(enabled);
++		return KERN_RESOURCE_SHORTAGE;
++	}
++	*sequence = ++graphics_sequence;
++	if (retain_console) {
++		submit_console_frame();
++	} else {
++		if (active_page_table != page_table) {
++			write_register(DPU_MMU_FIRST_VPN, SPRD_GRAPHICS_IOVA_BASE >> SPRD_GRAPHICS_PAGE_SHIFT);
++			write_register(DPU_MMU_VPN_RANGE, (SPRD_GRAPHICS_IOVA_SIZE >> SPRD_GRAPHICS_PAGE_SHIFT) - 1);
++			write_register(DPU_MMU_FIRST_PPN, (uint32_t)((page_table - dram_base) >> SPRD_GRAPHICS_PAGE_SHIFT));
++			write_register(DPU_MMU_DEFAULT_PPN, (uint32_t)((default_page - dram_base) >> SPRD_GRAPHICS_PAGE_SHIFT));
++			write_register(DPU_MMU_ENABLE, DPU_MMU_ENABLE_BYPASS);
++			active_page_table = page_table;
++		}
++		write_register(DPU_MMU_UPDATE, UINT32_MAX);
++		write_register(DPU_INT_CLEAR, SPRD_GRAPHICS_MMU_FAULTS);
++		interrupt_mask |= SPRD_GRAPHICS_MMU_FAULTS;
++		write_register(DPU_INT_ENABLE, interrupt_mask);
++		write_register(DPU_BACKGROUND, background);
++		for (uint32_t index = 0; index < SPRD_GRAPHICS_LAYER_COUNT; ++index) {
++			program_layer(index, &layers[index]);
++		}
++		submit_frame();
++	}
++	display_unlock_irqrestore(enabled);
++	return KERN_SUCCESS;
++}
++
++bool
++sprd_graphics_detach(void *context)
++{
++	lck_mtx_lock(&display_owner_lock);
++	boolean_t enabled = display_lock_irqsave();
++	if (context != graphics_context) {
++		display_unlock_irqrestore(enabled);
++		lck_mtx_unlock(&display_owner_lock);
++		return false;
++	}
++	quiescing = true;
++	display_unlock_irqrestore(enabled);
++	bool drained = wait_frame();
++	enabled = display_lock_irqsave();
++	bool release = graphics_owned;
++	if (drained) {
++		graphics_signal = NULL;
++		graphics_context = NULL;
++		// The caller can free the callback context once captured notifications finish.
++		while (graphics_signal_inflight) {
++			display_unlock_irqrestore(enabled);
++			__asm__ volatile("yield");
++			enabled = display_lock_irqsave();
++		}
++		graphics_owned = false;
++		restore_console();
++		write_register(DPU_MMU_ENABLE, 0);
++		active_page_table = 0;
++	}
++	display_unlock_irqrestore(enabled);
++	if (drained && release) {
++		vc_sprd_graphics_pause(false);
++	}
++	enabled = display_lock_irqsave();
++	quiescing = false;
++	display_unlock_irqrestore(enabled);
++	lck_mtx_unlock(&display_owner_lock);
++	return drained;
++}
++
++void
++sprd_graphics_panic(void)
++{
++	if (!graphics_context && !graphics_owned) {
++		return;
++	}
++	write_register(DPU_INT_ENABLE, 0);
++	graphics_signal = NULL;
++	graphics_context = NULL;
++	graphics_owned = false;
++	if (!frame_in_flight || poll_done()) {
++		restore_console();
++	}
++	vc_sprd_graphics_panic();
++}
++#endif
+diff --git a/osfmk/console/sprd_graphics_console.h b/osfmk/console/sprd_graphics_console.h
+new file mode 100644
+index 0000000..98ad4c5
+--- /dev/null
++++ b/osfmk/console/sprd_graphics_console.h
+@@ -0,0 +1,56 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#ifndef SPRD_GRAPHICS_CONSOLE_H
++#define SPRD_GRAPHICS_CONSOLE_H
++
++#include <mach/mach_types.h>
++#include <mach/kern_return.h>
++#include <stdbool.h>
++#include <stdint.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++typedef int32_t (*sprd_graphics_spi_register_t)(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *);
++
++typedef void (*sprd_graphics_signal_t)(void *, uint32_t, uint64_t, uint64_t);
++#define SPRD_GRAPHICS_LAYER_COUNT 4
++#define SPRD_GRAPHICS_PAGE_SHIFT 12
++#define SPRD_GRAPHICS_IOVA_BASE 0x70000000U
++#define SPRD_GRAPHICS_IOVA_SIZE 0x08000000U
++#define SPRD_GRAPHICS_MMU_FAULTS (0xFU << 16)
++struct sprd_graphics_layer {
++	uint32_t address;
++	uint32_t control;
++	uint32_t size;
++	uint32_t pitch;
++	uint32_t position;
++	uint32_t crop_start;
++};
++bool sprd_graphics_attach(void *, sprd_graphics_signal_t);
++bool sprd_graphics_controls_console(void);
++bool sprd_graphics_set_console(bool);
++bool sprd_graphics_mode(uint32_t *, uint32_t *, uint64_t *);
++kern_return_t sprd_graphics_submit(void *, const struct sprd_graphics_layer *, uint32_t,
++    uint64_t, uint64_t, uint64_t *);
++bool sprd_graphics_detach(void *);
++void sprd_graphics_panic(void);
++bool vc_sprd_graphics_pause(bool);
++void vc_sprd_graphics_panic(void);
++void sprd_user_crash_log(const char *, ...) __attribute__((format(printf, 1, 2)));
++
++
++#if defined(XNU_SPRD_GRAPHICS_CONSOLE) && XNU_SPRD_GRAPHICS_CONSOLE
++void sprd_graphics_console_bind(vm_offset_t, uint64_t, uint32_t, uint32_t, uint32_t, uint32_t);
++void sprd_graphics_console_flush(bool);
++bool sprd_graphics_console_start_interrupts(sprd_graphics_spi_register_t);
++#else
++#define sprd_graphics_console_bind(...) ((void)0)
++#define sprd_graphics_console_flush(...) ((void)0)
++#endif
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif
+diff --git a/osfmk/console/video_console.c b/osfmk/console/video_console.c
+index c870c02..01d2065 100644
+--- a/osfmk/console/video_console.c
++++ b/osfmk/console/video_console.c
+@@ -89,6 +89,7 @@
+  */
+ 
+ #include <console/video_console.h>
++#include <console/sprd_graphics_console.h>
+ #include <console/serial_protos.h>
+ 
+ #include <kern/kern_types.h>
+@@ -1239,6 +1240,9 @@ vcputc_options(char c, __unused bool poll)
+ 			gc_show_cursor(gc_x, gc_y);
+ 		}
+ 		VCPUTC_LOCK_UNLOCK();
++		if (c == 10 || panic_active()) {
++			sprd_graphics_console_flush(poll || panic_active());
++		}
+ 	}
+ }
+ 
+@@ -2787,6 +2791,40 @@ gc_pause( boolean_t pause, boolean_t graphics_now )
+ 	simple_unlock(&vc_progress_lock);
+ }
+ 
++#if defined(XNU_SPRD_GRAPHICS_CONSOLE) && XNU_SPRD_GRAPHICS_CONSOLE
++static bool gc_sprd_graphics_paused;
++
++bool
++vc_sprd_graphics_pause(bool pause)
++{
++	if (!gc_initialized || (pause && !gc_enabled && !gc_sprd_graphics_paused)) {
++		return false;
++	}
++	if (gc_sprd_graphics_paused == pause) {
++		return true;
++	}
++	gc_pause(pause, FALSE);
++	gc_sprd_graphics_paused = pause;
++	return true;
++}
++
++void
++vc_sprd_graphics_panic(void)
++{
++	// Panic has stopped other CPUs and IRQ delivery; keep the retained console storage.
++	if (!gc_sprd_graphics_paused || !gc_initialized) {
++		return;
++	}
++	gc_sprd_graphics_paused = false;
++	gc_paused_progress = FALSE;
++	vc_progress_enable = FALSE;
++	gc_desire_text = TRUE;
++	gc_acquired = TRUE;
++	gc_enabled = TRUE;
++	disableConsoleOutput = FALSE;
++}
++#endif
++
+ static void
+ vc_initialize(__unused struct vc_info * vinfo_p)
+ {
+@@ -2824,6 +2862,11 @@ initialize_screen(PE_Video * boot_vinfo, unsigned int op)
+ 	boolean_t graphics_now;
+ 	uint32_t delay;
+ 
++#if XNU_SPRD_GRAPHICS_CONSOLE
++	if (!gc_initialized) {
++		simple_lock_init(&vc_progress_lock, 0);
++	}
++#endif
+ 	if (boot_vinfo) {
+ 		struct vc_info new_vinfo = vinfo;
+ 		boolean_t makeMapping = FALSE;
+@@ -2919,6 +2962,9 @@ initialize_screen(PE_Video * boot_vinfo, unsigned int op)
+ 			vinfo = new_vinfo;
+ 		}
+ 
++		sprd_graphics_console_bind(vinfo.v_baseaddr, vinfo.v_physaddr, vinfo.v_width,
++		    vinfo.v_height, vinfo.v_rowbytes, vinfo.v_depth);
++
+ 		// If we changed the virtual address, remove the old mapping
+ 		if (newVideoVirt != 0) {
+ 			if (lastVideoVirt && lastVideoMapSize) {                                                /* Was the framebuffer mapped before? */
+@@ -3071,6 +3117,7 @@ initialize_screen(PE_Video * boot_vinfo, unsigned int op)
+ 	}
+ #endif
+ 	}
++	sprd_graphics_console_flush(false);
+ }
+ 
+ void vcattach(void); /* XXX gcc 4 warning cleanup */
+@@ -3100,7 +3147,10 @@ vcattach(void)
+ 	vc_progress_meter_end   = kProgressMeterEnd;
+ #endif /* defined(__x86_64__ */
+ #endif /* defined(CONFIG_VC_PROGRESS_METER_SUPPORT) */
+-	simple_lock_init(&vc_progress_lock, 0);
++#if XNU_SPRD_GRAPHICS_CONSOLE
++	if (!gc_initialized)
++#endif
++		simple_lock_init(&vc_progress_lock, 0);
+ 
+ 	if (gc_graphics_boot == FALSE) {
+ 		long index;
+diff --git a/pexpert/arm/pe_init.c b/pexpert/arm/pe_init.c
+index 93b1e78..c544b9a 100644
+--- a/pexpert/arm/pe_init.c
++++ b/pexpert/arm/pe_init.c
+@@ -155,13 +155,13 @@ check_for_panic_log(void)
+ 	panic_info = (struct embedded_panic_header *)gPanicBase;
+ 
+ 	/* Check if a shared memory console is running in the panic buffer */
+-	if (panic_info->eph_magic == 'SHMC') {
++	if (panic_info->eph_magic == 0x53484d43U) {
+ 		panic_console_available = TRUE;
+ 		return;
+ 	}
+ 
+ 	/* Check if there's a boot profile in the panic buffer */
+-	if (panic_info->eph_magic == 'BTRC') {
++	if (panic_info->eph_magic == 0x42545243U) {
+ 		return;
+ 	}
+ 
+@@ -497,11 +497,19 @@ PE_create_console(void)
+ 	 */
+ 	check_for_panic_log();
+ 
+-	if (PE_state.video.v_display) {
+-		PE_initialize_console(&PE_state.video, kPEGraphicsMode);
+-	} else {
+-		PE_initialize_console(&PE_state.video, kPETextMode);
++	int mode = PE_state.video.v_display ? kPEGraphicsMode : kPETextMode;
++#if XNU_SPRD_GRAPHICS_CONSOLE
++	unsigned int verbose;
++	if (PE_parse_boot_argn("-v", &verbose, sizeof(verbose))) {
++		mode = kPETextMode;
++	}
++#endif
++	PE_initialize_console(&PE_state.video, mode);
++#if XNU_SPRD_GRAPHICS_CONSOLE
++	if (mode == kPETextMode) {
++		PE_initialize_console(NULL, kPEAcquireScreen);
+ 	}
++#endif
+ }
+ 
+ int

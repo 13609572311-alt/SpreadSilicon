@@ -1,0 +1,13 @@
+diff --git a/iokit/Kernel/IOService.cpp b/iokit/Kernel/IOService.cpp
+--- a/iokit/Kernel/IOService.cpp
++++ b/iokit/Kernel/IOService.cpp
+@@ -66,8 +66,7 @@
+ 
+ #include <machine/pal_routines.h>
+ 
+-#define LOG kprintf
+-//#define LOG IOLog
++#define LOG IOLog
+ #define MATCH_DEBUG     0
+ #define IOSERVICE_OBFUSCATE(x) ((void *)(VM_KERNEL_ADDRPERM(x)))
+ 

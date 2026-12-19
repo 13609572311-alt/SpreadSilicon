@@ -1,0 +1,384 @@
+{
+  "target": "build",
+  "kernel_symbol_inputs": [
+    "{kernel_archive}"
+  ],
+  "include_dir": [
+    "{source}/osfmk",
+    "{platform_dir}/drivers/Include"
+  ],
+  "prepare_dir": [
+    "{sdk}/usr/local/include/kernel",
+    "{header_objects}/EXPORT_HDRS/libsa"
+  ],
+  "dispatch_headers": "{libdispatch_source}/os",
+  "dispatch_header_output": "{sdk}/usr/local/include/os",
+  "unifdef_options": [
+    "-DKERNEL=1",
+    "-DOS_FIREHOSE_SPI=1",
+    "-DOS_VOUCHER_ACTIVITY_SPI_TYPES=1",
+    "-UOS_VOUCHER_ACTIVITY_SPI"
+  ],
+  "link_options": [
+    "-L{sdk}/usr/local/lib/kernel",
+    "-lfirehose_kernel",
+    "{profile_runtime}"
+  ],
+  "link_deps": [
+    "{profile_runtime}"
+  ],
+  "profile_runtime": "{compiler_resource}/lib/darwin/libclang_rt.profile_ios.a",
+  "platform_sdk": "iphoneos",
+  "paths": {
+    "output": ".",
+    "kernelcache": "ipsw/kernelcache",
+    "trustcache": "ipsw/trustcache",
+    "prelinked_kernel": "kernel/kernel.macho",
+    "kext_linker": "tools/link-kext",
+    "source": "xnu/source",
+    "sdk": ".cache/fakeroot",
+    "availability_tool": "{AvailabilityVersions_source}/availability.pl",
+    "ctfconvert": "{ctf_dst}/usr/local/bin/ctfconvert",
+    "ctfmerge": "{ctf_dst}/usr/local/bin/ctfmerge",
+    "objects": "xnu/ios-obj",
+    "symbols": "xnu/ios-sym",
+    "dst": "xnu/ios-dst",
+    "header_objects": "xnu/obj",
+    "header_symbols": "xnu/sym",
+    "startup_record": "xnu/ios-obj/{kernel_config}_ARM64_{machine_config}/osfmk/{kernel_config}/startup.o.json",
+    "compile_record": "xnu/ios-obj/{kernel_config}_ARM64_{machine_config}/iokit/{kernel_config}/IOPlatformExpert.cpo.json",
+    "kernel": "xnu/ios-obj/{kernel_config}_ARM64_{machine_config}/mach.{kernel_config_lower}.{machine_config_lower}.unstripped",
+    "kernel_archive": "xnu/ios-obj/{kernel_config}_ARM64_{machine_config}/mach.{kernel_config_lower}.{machine_config_lower}.link/mach.{kernel_config_lower}.{machine_config_lower}.a",
+    "firehose_archive": ".cache/fakeroot/usr/local/lib/kernel/libfirehose_kernel.a",
+    "adt": "device-tree/device-tree.adt"
+  },
+  "environment": {
+    "KERNEL_SDKROOT": "{sdk}",
+    "XNU_AVAILABILITY_PL": "{availability_tool}"
+  },
+  "make": {
+    "SDKROOT": "{sdk_name}",
+    "ARCH_CONFIGS": "ARM64",
+    "MACHINE_CONFIGS": "{machine_config}",
+    "KERNEL_CONFIGS": "{kernel_config}",
+    "ARCH_STRING_FOR_CURRENT_MACHINE_CONFIG": "{arch}",
+    "DEPLOYMENT_TARGET_FLAGS": "-miphoneos-version-min={deployment_target} -DXNU_TARGET_OS_IOS",
+    "DEPLOYMENT_LINKER_FLAGS": "-Wl,-ios_version_min,{deployment_target}",
+    "LD_KERNEL_LIBS": "",
+    "BUILD_LTO": "0",
+    "BUILD_WERROR": "1",
+    "CTFCONVERT": "{ctfconvert}",
+    "CTFMERGE": "{ctfmerge}",
+    "OBJROOT": "{objects}",
+    "SYMROOT": "{symbols}",
+    "DSTROOT": "{dst}"
+  },
+  "headers_make": {
+    "SDKROOT": "{sdk_name}",
+    "OBJROOT": "{header_objects}",
+    "SYMROOT": "{header_symbols}",
+    "DSTROOT": "{sdk}"
+  },
+  "compile_options": {
+    "start.o_SFLAGS_ADD": "-DXNU_ARCH_TIMER=1",
+    "startup.o_CFLAGS_ADD": "-DXNU_PTHREAD=1 -DXNU_TRUST_CACHE=1 -MJ{startup_record}",
+    "trustcache.o_CFLAGS_ADD": "-DXNU_TRUST_CACHE=1",
+    "IOPlatformExpert.cpo_CFLAGS_ADD": "-DXNU_SPRD_GRAPHICS_CONSOLE=1 -DXNU_SPRD_PSTORE=1 -MJ{compile_record}",
+    "pe_init.o_CFLAGS_ADD": "-DXNU_DT_PANIC_REGION=1 -DXNU_SPRD_GRAPHICS_CONSOLE=1 -DXNU_SPRD_PSTORE=1",
+    "pe_sprd_pstore.o_CFLAGS_ADD": "-DXNU_SPRD_PSTORE=1 -DXNU_SPRD_PANIC_BUFFER_SIZE=0x8000 -mgeneral-regs-only -mstrict-align",
+    "video_console.o_CFLAGS_ADD": "-DXNU_SPRD_GRAPHICS_CONSOLE=1",
+    "sprd_graphics_console.o_CFLAGS_ADD": "-DXNU_SPRD_GRAPHICS_CONSOLE=1 -mgeneral-regs-only -mstrict-align"
+  },
+  "ctf": {
+    "reference": "dtrace",
+    "bins": [
+      "{ctfconvert}",
+      "{ctfmerge}"
+    ],
+    "work": "dtrace",
+    "project": "dtrace.xcodeproj",
+    "targets": [
+      "ctfconvert",
+      "ctfmerge"
+    ],
+    "config": "Release",
+    "sdk": "macosx",
+    "arch": "x86_64",
+    "settings": {
+      "HEADER_SEARCH_PATHS": "$(inherited) \"{ctf_source}/lib/libelf\" \"{ctf_source}/lib/libdwarf\" \"{ctf_source}/lib/libctf/common\" \"{ctf_source}/compat/opensolaris\" \"{ctf_source}/compat/opensolaris/sys\"",
+      "OBJROOT": "{ctf_objects}",
+      "SYMROOT": "{ctf_symbols}",
+      "DSTROOT": "{ctf_dst}",
+      "INSTALL_PATH": "/usr/local/bin"
+    }
+  },
+  "firehose": {
+    "reference": "libdispatch",
+    "xcconfig": "xcodeconfig/libfirehose_kernel.xcconfig",
+    "patches": [
+      "{platform_dir}/patches/libdispatch/public-xcode.patch"
+    ],
+    "header_suffix": " $(SDKROOT)/usr/include $(FAKEROOT_DIR)/usr/local/include {source}/EXTERNAL_HEADERS",
+    "replace": [
+      {
+        "old": "$(SDKROOT)/System/Library/Frameworks/Kernel.framework",
+        "new": "$(FAKEROOT_DIR)/System/Library/Frameworks/Kernel.framework"
+      },
+      {
+        "old": "$(SDKROOT)/usr/local/include",
+        "new": "$(FAKEROOT_DIR)/usr/local/include"
+      }
+    ],
+    "work": "firehose",
+    "project": "libdispatch.xcodeproj",
+    "targets": [
+      "libfirehose_kernel"
+    ],
+    "config": "Release",
+    "sdk": "{sdk_name}",
+    "arch": "{arch}",
+    "settings": {
+      "IPHONEOS_DEPLOYMENT_TARGET": "{deployment_target}",
+      "GCC_TREAT_WARNINGS_AS_ERRORS": "YES",
+      "ENABLE_BITCODE": "NO",
+      "OBJROOT": "{firehose_objects}",
+      "SYMROOT": "{firehose_symbols}",
+      "DSTROOT": "{sdk}",
+      "FAKEROOT_DIR": "{sdk}"
+    }
+  },
+  "header_copy": [
+    {
+      "source": "{libplatform_source}/include",
+      "dst": "{sdk}/usr/local/include"
+    },
+    {
+      "source": "{libplatform_source}/private",
+      "dst": "{sdk}/usr/local/include"
+    },
+    {
+      "source": "{libplatform_source}/private/platform",
+      "dst": "{sdk}/System/Library/Frameworks/Kernel.framework/Versions/A/PrivateHeaders/platform"
+    },
+    {
+      "source": "{storage_source}",
+      "dst": "{sdk}/System/Library/Frameworks/Kernel.framework/Versions/A/Headers/IOKit/storage",
+      "pattern": "*.h"
+    }
+  ],
+  "provider": [
+    {
+      "record": "startup_record",
+      "reference": "libpthread",
+      "archive": "libpthread_kernel.a",
+      "namespace_prefix": "pthread330_",
+      "force_load": true,
+      "patches": [
+        "{platform_dir}/patches/libpthread/explicit-kernel-address.patch",
+        "{platform_dir}/patches/libpthread/arm64-thread-state.patch"
+      ],
+      "sources": [
+        "kern/kern_init.c",
+        "kern/kern_support.c",
+        "kern/kern_synch.c"
+      ],
+      "record_remove_options": [
+        "-D",
+        "-I",
+        "-include"
+      ],
+      "record_remove_flags": [
+        "-nostdinc"
+      ],
+      "compile_options": [
+        "-std=gnu99",
+        "-DKERNEL=1",
+        "-DKERNEL_PRIVATE=1",
+        "-DPRIVATE=1",
+        "-DXNU_KERNEL_PRIVATE=1",
+        "-DMACH_KERNEL_PRIVATE=1",
+        "-DABSOLUTETIME_SCALAR_TYPE=1",
+        "-DNEEDS_SCHED_CALL_T=1",
+        "-DMACH_ASSERT={mach_assert}",
+        "-DDEBUG={debug}",
+        "-D__PTHREAD_EXPOSE_INTERNALS__=1",
+        "-Dmach_vm_allocate=mach_vm_allocate_external",
+        "-Dmach_vm_map=mach_vm_map_external"
+      ],
+      "include_dir": [
+        "{sdk}/System/Library/Frameworks/Kernel.framework/Versions/A/PrivateHeaders",
+        "{sdk}/System/Library/Frameworks/Kernel.framework/Versions/A/Headers",
+        "{sdk}/System/Library/Frameworks/System.framework/Versions/B/PrivateHeaders",
+        "{sdk}/System/Library/Frameworks/System.framework/Versions/B/Headers",
+        "{provider_source}",
+        "{provider_source}/pthread",
+        "{provider_source}/private",
+        "{sdk}/usr/local/include"
+      ],
+      "name": "pthread",
+      "work": "libpthread-kernel"
+    },
+    {
+      "record": "compile_record",
+      "reference": "IOStorageFamily",
+      "patches": [
+        "{platform_dir}/patches/iostorage/archive.patch"
+      ],
+      "archive": "libIOStorageFamily.a",
+      "namespace_prefix": "iostorage_",
+      "force_load": true,
+      "sources": [
+        "IOApplePartitionScheme.cpp",
+        "IOBlockStorageDevice.cpp",
+        "IOBlockStorageDriver.cpp",
+        "IOFDiskPartitionScheme.cpp",
+        "IOFilterScheme.cpp",
+        "IOGUIDPartitionScheme.cpp",
+        "IOMedia.cpp",
+        "IOMediaBSDClient.cpp",
+        "IOPartitionScheme.cpp",
+        "IOStorage.cpp"
+      ],
+      "compile_options": [
+        "-include",
+        "{platform_sdk}/usr/include/TargetConditionals.h"
+      ],
+      "include_dir": [
+        "{sdk}/System/Library/Frameworks/Kernel.framework/Versions/A/Headers",
+        "{sdk}/System/Library/Frameworks/Kernel.framework/Versions/A/PrivateHeaders",
+        "{source}/osfmk"
+      ],
+      "name": "storage",
+      "work": "iostorage"
+    }
+  ],
+  "local_kexts": {
+    "segment_align": 16384,
+    "host_compile": [
+      "xcrun",
+      "--sdk",
+      "macosx",
+      "clang",
+      "-std=c11",
+      "-Wall",
+      "-Wextra",
+      "-Werror",
+      "-I",
+      "{source}/libkern",
+      "{tree}/tools/link-kext/link-kext.c",
+      "/usr/lib/system/libkxld.dylib",
+      "-o",
+      "{kext_linker}"
+    ],
+    "runtime_sources": [
+      "libkern/kmod/c_start.c",
+      "libkern/kmod/c_stop.c"
+    ],
+    "link_order": [
+      "__TEXT",
+      "__TEXT_EXEC",
+      "__DATA_CONST",
+      "__DATA",
+      "__LINKEDIT"
+    ],
+    "segments": {
+      "__PRELINK_TEXT": "__TEXT",
+      "__PLK_TEXT_EXEC": "__TEXT_EXEC",
+      "__PLK_DATA_CONST": "__DATA_CONST",
+      "__PRELINK_DATA": "__DATA"
+    },
+    "bundle_link": [
+      "xcrun",
+      "ld",
+      "-kext",
+      "-arch",
+      "{arch}",
+      "-iphoneos_version_min",
+      "{deployment_target}",
+      "-add_split_seg_info",
+      "-rename_section",
+      "__TEXT",
+      "__text",
+      "__TEXT_EXEC",
+      "__text",
+      "-rename_section",
+      "__TEXT",
+      "__stubs",
+      "__TEXT_EXEC",
+      "__stubs",
+      "-rename_section",
+      "__DATA",
+      "__const",
+      "__DATA_CONST",
+      "__const",
+      "-rename_section",
+      "__DATA",
+      "__mod_init_func",
+      "__DATA_CONST",
+      "__mod_init_func",
+      "-rename_section",
+      "__DATA",
+      "__mod_term_func",
+      "__DATA_CONST",
+      "__mod_term_func",
+      "-segprot",
+      "__TEXT",
+      "r",
+      "r",
+      "-segprot",
+      "__TEXT_EXEC",
+      "rx",
+      "rx",
+      "-segprot",
+      "__DATA_CONST",
+      "r",
+      "r",
+      "-segprot",
+      "__DATA",
+      "rw",
+      "rw",
+      "-o",
+      "{bundle}"
+    ],
+    "compile_profile": "sdk_headers"
+  },
+  "patch_dir": [
+    "{platform_dir}/patches/xnu"
+  ],
+  "driver": [
+    "ArmDTPlatform",
+    "ArmCpu",
+    {
+      "name": "SC9832EEmmc",
+      "compile_profile": "sdk_headers"
+    }
+  ],
+  "local_kext": [
+    "SC9832EMusb",
+    "UsbSerial",
+    "SC9832EDisplay",
+    "AppleKeyStoreState",
+    "SoftwareAES"
+  ],
+  "arch": "arm64",
+  "kernel_options": {
+    "DEVELOPMENT": {
+      "mach_assert": 1,
+      "debug": 1
+    },
+    "RELEASE": {
+      "mach_assert": 0,
+      "debug": 0
+    }
+  },
+  "machine_config": "BCM2837",
+  "deployment_target": "12.0",
+  "compile_profiles": {
+    "sdk_headers": [
+      "-include",
+      "{platform_sdk}/usr/include/TargetConditionals.h",
+      "-I",
+      "{sdk}/System/Library/Frameworks/Kernel.framework/Versions/A/Headers"
+    ]
+  }
+}

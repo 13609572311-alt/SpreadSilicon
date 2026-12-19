@@ -1,0 +1,511 @@
+diff --git a/osfmk/vm/cpm.h b/osfmk/vm/cpm.h
+--- a/osfmk/vm/cpm.h
++++ b/osfmk/vm/cpm.h
+@@ -55,4 +55,10 @@
+ extern kern_return_t
+ cpm_allocate(vm_size_t size, vm_page_t *list, ppnum_t max_pnum, ppnum_t pnum_mask, boolean_t wire, int flags);
+ 
++#if defined(__arm__)
++// Allocate one page or an aligned pair inside the inclusive PPN bounds.
++extern kern_return_t cpm_allocate_pmap_pages(vm_size_t size, vm_page_t *list,
++    ppnum_t first, ppnum_t last, bool nowait);
++#endif
++
+ #endif  /* _VM_CPM_H_ */
+diff --git a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
+--- a/osfmk/vm/vm_resident.c
++++ b/osfmk/vm/vm_resident.c
+@@ -796,6 +796,7 @@
+ static void
+ vm_free_delayed_pages_contig(
+ 	uint_t    npages,
++	ppnum_t   min_pnum,
+ 	ppnum_t   max_pnum,
+ 	ppnum_t   pnum_mask)
+ {
+@@ -820,10 +821,10 @@
+ 		}
+ 		pnum = VM_PAGE_GET_PHYS_PAGE(p);
+ 		vm_page_release(p, FALSE);
+-		if (pnum >= max_pnum) {
++		if (pnum > max_pnum) {
+ 			return;
+ 		}
+-		if ((pnum & pnum_mask) == 0) {
++		if (pnum >= min_pnum && (pnum & pnum_mask) == 0) {
+ 			break;
+ 		}
+ 	}
+@@ -3184,6 +3185,9 @@
+ 	    !(current_thread()->options & TH_OPT_VMPRIV)) {
+ 		/* no page for us in the free queue... */
+ 		lck_mtx_unlock(&vm_page_queue_free_lock);
++		if (grab_options & VM_PAGE_GRAB_Q_LOCK_HELD) {
++			return VM_PAGE_NULL;
++		}
+ 		mem = VM_PAGE_NULL;
+ 
+ #if CONFIG_SECLUDED_MEMORY
+@@ -3220,6 +3224,9 @@
+ 
+ 		while (vm_page_free_count == 0) {
+ 			lck_mtx_unlock(&vm_page_queue_free_lock);
++			if (grab_options & VM_PAGE_GRAB_Q_LOCK_HELD) {
++				return VM_PAGE_NULL;
++			}
+ 			/*
+ 			 * must be a privileged thread to be
+ 			 * in this state since a non-privileged
+@@ -5769,10 +5776,12 @@
+ static vm_page_t
+ vm_page_find_contiguous(
+ 	unsigned int    contig_pages,
++	ppnum_t         min_pnum,
+ 	ppnum_t         max_pnum,
+ 	ppnum_t     pnum_mask,
+ 	boolean_t       wire,
+-	int             flags)
++	int             flags,
++	bool            use_reserve)
+ {
+ 	vm_page_t       m = NULL;
+ 	ppnum_t         prevcontaddr = 0;
+@@ -5814,7 +5823,7 @@
+ 	 * If there are still delayed pages, try to free up some that match.
+ 	 */
+ 	if (__improbable(vm_delayed_count != 0 && contig_pages != 0)) {
+-		vm_free_delayed_pages_contig(contig_pages, max_pnum, pnum_mask);
++		vm_free_delayed_pages_contig(contig_pages, min_pnum, max_pnum, pnum_mask);
+ 	}
+ 
+ 	vm_page_lock_queues();
+@@ -5824,7 +5833,8 @@
+ 
+ 	scanned = 0;
+ 	considered = 0;
+-	free_available = vm_page_free_count - vm_page_free_reserved;
++	free_available = use_reserve ? vm_page_free_count :
++	    vm_page_free_count - MIN(vm_page_free_count, vm_page_free_reserved);
+ 
+ 	wrapped = FALSE;
+ 
+@@ -5860,6 +5870,10 @@
+ 		if (max_pnum && VM_PAGE_GET_PHYS_PAGE(m) > max_pnum) {
+ 			/* no more low pages... */
+ 			break;
++		}
++		if (VM_PAGE_GET_PHYS_PAGE(m) < min_pnum) {
++			RESET_STATE_OF_RUN();
++			goto did_consider;
+ 		}
+ 		if (!npages & ((VM_PAGE_GET_PHYS_PAGE(m) & pnum_mask) != 0)) {
+ 			/*
+@@ -5906,6 +5920,7 @@
+ 			RESET_STATE_OF_RUN();
+ 		} else {
+ 			if (VM_PAGE_GET_PHYS_PAGE(m) != prevcontaddr + 1) {
++				RESET_STATE_OF_RUN();
+ 				if ((VM_PAGE_GET_PHYS_PAGE(m) & pnum_mask) != 0) {
+ 					RESET_STATE_OF_RUN();
+ 					goto did_consider;
+@@ -5985,7 +6000,8 @@
+ 			 * reset our free page limit since we
+ 			 * dropped the lock protecting the vm_page_free_queue
+ 			 */
+-			free_available = vm_page_free_count - vm_page_free_reserved;
++			free_available = use_reserve ? vm_page_free_count :
++			    vm_page_free_count - MIN(vm_page_free_count, vm_page_free_reserved);
+ 			considered = 0;
+ 
+ 			yielded++;
+@@ -6367,7 +6383,8 @@
+ 			 * reset our free page limit since we
+ 			 * dropped the lock protecting the vm_page_free_queue
+ 			 */
+-			free_available = vm_page_free_count - vm_page_free_reserved;
++			free_available = use_reserve ? vm_page_free_count :
++			    vm_page_free_count - MIN(vm_page_free_count, vm_page_free_reserved);
+ 			goto retry;
+ 		}
+ 
+@@ -6472,7 +6489,7 @@
+ 	 *	list large enough to satisfy the request;
+ 	 *	the region will be physically contiguous.
+ 	 */
+-	pages = vm_page_find_contiguous(npages, max_pnum, pnum_mask, wire, flags);
++	pages = vm_page_find_contiguous(npages, 0, max_pnum, pnum_mask, wire, flags, false);
+ 
+ 	if (pages == VM_PAGE_NULL) {
+ 		return KERN_NO_SPACE;
+@@ -6502,6 +6519,110 @@
+ 	return KERN_SUCCESS;
+ }
+ 
++
++#if defined(__arm__)
++kern_return_t
++cpm_allocate_pmap_pages(vm_size_t size, vm_page_t *list, ppnum_t first, ppnum_t last, bool nowait)
++{
++	const unsigned int count = atop(size);
++	const ppnum_t alignment_mask = count - 1;
++	static unsigned int next_index;
++
++	if (nowait && !vm_page_trylockspin_queues()) {
++		return KERN_RESOURCE_SHORTAGE;
++	}
++	if (!nowait) {
++		vm_page_lock_queues();
++	}
++	if (nowait && !lck_mtx_try_lock_spin(&vm_page_queue_free_lock)) {
++		vm_page_unlock_queues();
++		return KERN_RESOURCE_SHORTAGE;
++	}
++	if (!nowait) {
++		lck_mtx_lock_spin(&vm_page_queue_free_lock);
++	}
++
++	// VM pages are sorted by PPN, even when physical RAM has holes.
++	const unsigned int page_count = vm_pages_count;
++	unsigned int begin = 0;
++	unsigned int end = page_count;
++	while (begin < end) {
++		unsigned int middle = begin + (end - begin) / 2;
++		if (VM_PAGE_GET_PHYS_PAGE(&vm_pages[middle]) < first) {
++			begin = middle + 1;
++		} else {
++			end = middle;
++		}
++	}
++
++	vm_page_t pages = VM_PAGE_NULL;
++	if (count <= vm_page_free_count) {
++		unsigned int i = MAX(begin, next_index);
++		// Bound the scan under both queue locks. The next request resumes here.
++		for (unsigned int visited = 0; visited < MAX_CONSIDERED_BEFORE_YIELD; visited++, i++) {
++			if (i >= page_count || count > page_count - i) {
++				i = begin;
++				break;
++			}
++			vm_page_t page = &vm_pages[i];
++			ppnum_t ppn = VM_PAGE_GET_PHYS_PAGE(page);
++			if (ppn > last || count - 1 > last - ppn) {
++				i = begin;
++				break;
++			}
++			if ((ppn & alignment_mask) != 0 || page->vmp_q_state != VM_PAGE_ON_FREE_Q) {
++				continue;
++			}
++			if (count == 2 && (VM_PAGE_GET_PHYS_PAGE(page + 1) != ppn + 1 ||
++			    page[1].vmp_q_state != VM_PAGE_ON_FREE_Q)) {
++				continue;
++			}
++
++			for (unsigned int j = 0; j < count; j++) {
++				vm_page_t m = &page[j];
++				unsigned int color = VM_PAGE_GET_COLOR(m);
++				vm_page_queue_remove(&vm_page_queue_free[color].qhead, m, vmp_pageq);
++				VM_PAGE_ZERO_PAGEQ_ENTRY(m);
++				m->vmp_q_state = VM_PAGE_NOT_ON_Q;
++			}
++			vm_page_free_count -= count;
++			pages = page;
++			i += count;
++			break;
++		}
++		next_index = i;
++	}
++	bool wake_pageout = vm_page_free_count < vm_page_free_min && !vm_pageout_running;
++	lck_mtx_unlock(&vm_page_queue_free_lock);
++	if (pages != VM_PAGE_NULL) {
++		for (unsigned int i = 0; i < count; i++) {
++			vm_page_t page = &pages[i];
++			vm_page_wire(page, VM_KERN_MEMORY_PTE, FALSE);
++			page->vmp_snext = i + 1 < count ? page + 1 : VM_PAGE_NULL;
++		}
++	}
++	vm_page_unlock_queues();
++
++	if (pages == VM_PAGE_NULL && !nowait) {
++		pages = vm_page_find_contiguous(count, first, last, alignment_mask, TRUE, KMA_LOMEM, true);
++		if (pages != VM_PAGE_NULL) {
++			lck_mtx_lock_spin(&vm_page_queue_free_lock);
++			wake_pageout = vm_page_free_count < vm_page_free_min && !vm_pageout_running;
++			lck_mtx_unlock(&vm_page_queue_free_lock);
++		}
++	}
++	if (pages == VM_PAGE_NULL) {
++		return KERN_RESOURCE_SHORTAGE;
++	}
++
++	if (wake_pageout) {
++		thread_wakeup((event_t)&vm_page_free_wanted);
++	}
++	VM_CHECK_MEMORYSTATUS;
++	*list = pages;
++	return KERN_SUCCESS;
++}
++#endif
+ 
+ unsigned int vm_max_delayed_work_limit = DEFAULT_DELAYED_WORK_LIMIT;
+ 
+diff --git a/osfmk/arm/pmap/pmap_data.c b/osfmk/arm/pmap/pmap_data.c
+--- a/osfmk/arm/pmap/pmap_data.c
++++ b/osfmk/arm/pmap/pmap_data.c
+@@ -1234,6 +1234,16 @@
+ 	uint16_t thread_options = self->options;
+ 	self->options |= TH_OPT_VMPRIV;
+ 
++	if (size != PAGE_SIZE && size != 2 * PAGE_SIZE) {
++		panic("%s: invalid size %u", __func__, size);
++	}
++#if defined(__arm__) && defined(ARM_CORTEX_A53)
++	if (pmap_allocates_from_aperture()) {
++		// PMAP pages are dereferenced through the boot aperture throughout their lifetime.
++		(void)cpm_allocate_pmap_pages(size, &mem, atop(gPhysBase), atop(avail_end) - 1,
++		    (options & PMAP_PAGES_ALLOCATE_NOWAIT) != 0);
++	} else
++#endif
+ 	if (__probable(size == PAGE_SIZE)) {
+ 		/**
+ 		 * If we're only allocating a single page, just grab one off the VM's
+@@ -1252,7 +1262,7 @@
+ 			vm_page_wire(mem, VM_KERN_MEMORY_PTE, TRUE);
+ 			vm_page_unlock_queues();
+ 		}
+-	} else if (size == (2 * PAGE_SIZE)) {
++	} else {
+ 		/**
+ 		 * Allocate two physically contiguous pages. Any random two pages
+ 		 * obtained from the VM's global page free list aren't guaranteed to be
+@@ -1265,8 +1275,6 @@
+ 
+ 			VM_PAGE_WAIT();
+ 		}
+-	} else {
+-		panic("%s: invalid size %u", __func__, size);
+ 	}
+ 
+ 	self->options = thread_options;
+@@ -1275,8 +1283,7 @@
+ 	 * If the normal method of allocating pages failed, then potentially fall
+ 	 * back to attempting to reclaim a userspace page table.
+ 	 */
+-	if ((mem == VM_PAGE_NULL) && (options & PMAP_PAGE_RECLAIM_NOWAIT)) {
+-		assert(size == PAGE_SIZE);
++	if (mem == VM_PAGE_NULL && size == PAGE_SIZE && (options & PMAP_PAGE_RECLAIM_NOWAIT)) {
+ 		*pa = pmap_page_reclaim();
+ 		if (*pa != 0) {
+ 			bzero((void*)phystokv(*pa), size);
+@@ -1414,7 +1421,7 @@
+ 	 * In that case, the page being freed is most likely a userspace page table
+ 	 * that was reclaimed.
+ 	 */
+-	if (__improbable(pmap_pages_request_count != 0)) {
++	if (size == PAGE_SIZE && __improbable(pmap_pages_request_count != 0)) {
+ 		pmap_simple_lock(&pmap_page_reclaim_lock);
+ 
+ 		if (pmap_pages_request_count != 0) {
+@@ -1863,6 +1870,7 @@
+ pv_alloc(
+ 	pmap_t pmap,
+ 	unsigned int pai,
++	unsigned int options __unused,
+ 	pmap_lock_mode_t lock_mode,
+ 	pv_entry_t **pvepp)
+ {
+@@ -1882,7 +1890,7 @@
+ 	/* PPL can't block so this flag is always required. */
+ 	unsigned alloc_flags = PMAP_PAGES_ALLOCATE_NOWAIT;
+ #else /* XNU_MONITOR */
+-	unsigned alloc_flags = 0;
++	unsigned alloc_flags = (options & PMAP_OPTIONS_NOWAIT) ? PMAP_PAGES_ALLOCATE_NOWAIT : 0;
+ #endif /* XNU_MONITOR */
+ 
+ 	/**
+@@ -2099,6 +2107,7 @@
+ pepv_convert_ptep_to_pvep(
+ 	pmap_t pmap,
+ 	unsigned int pai,
++	unsigned int options,
+ 	pmap_lock_mode_t lock_mode)
+ {
+ 	pvh_assert_locked(pai);
+@@ -2107,7 +2116,7 @@
+ 	assert(pvh_test_type(pvh, PVH_TYPE_PTEP));
+ 
+ 	pv_entry_t *pvep = PV_ENTRY_NULL;
+-	pv_alloc_return_t ret = pv_alloc(pmap, pai, lock_mode, &pvep);
++	pv_alloc_return_t ret = pv_alloc(pmap, pai, options, lock_mode, &pvep);
+ 	if (ret != PV_ALLOC_SUCCESS) {
+ 		return ret;
+ 	}
+@@ -2273,7 +2282,7 @@
+ 			 * to clobber those attributes.
+ 			 */
+ 			pvh_set_flags(pvh, pvh_flags);
+-			if ((ret = pepv_convert_ptep_to_pvep(pmap, pai, lock_mode)) != PV_ALLOC_SUCCESS) {
++			if ((ret = pepv_convert_ptep_to_pvep(pmap, pai, options, lock_mode)) != PV_ALLOC_SUCCESS) {
+ 				return ret;
+ 			}
+ 
+@@ -2304,7 +2313,7 @@
+ 			pve_ptep_idx = 0;
+ 			pvh_set_flags(pvh, pvh_flags);
+ 			pvep = PV_ENTRY_NULL;
+-			if ((ret = pv_alloc(pmap, pai, lock_mode, &pvep)) != PV_ALLOC_SUCCESS) {
++			if ((ret = pv_alloc(pmap, pai, options, lock_mode, &pvep)) != PV_ALLOC_SUCCESS) {
+ 				return ret;
+ 			}
+ 
+@@ -2572,9 +2581,12 @@
+  *         for new nodes).
+  */
+ MARK_AS_PMAP_TEXT pt_desc_t*
+-ptd_alloc_unlinked(void)
++ptd_alloc_unlinked(unsigned int alloc_flags)
+ {
+ 	pt_desc_t *ptdp = PTD_ENTRY_NULL;
++#if XNU_MONITOR
++	assert(alloc_flags & PMAP_PAGES_ALLOCATE_NOWAIT);
++#endif
+ 
+ 	pmap_simple_lock(&ptd_free_list_lock);
+ 
+@@ -2593,7 +2605,7 @@
+ 		/* Drop the lock while allocating pages since that can take a while. */
+ 		pmap_simple_unlock(&ptd_free_list_lock);
+ 
+-		if (pmap_pages_alloc_zeroed(&pa, PAGE_SIZE, PMAP_PAGES_ALLOCATE_NOWAIT) != KERN_SUCCESS) {
++		if (pmap_pages_alloc_zeroed(&pa, PAGE_SIZE, alloc_flags) != KERN_SUCCESS) {
+ 			return NULL;
+ 		}
+ 		ptdp = (pt_desc_t *)phystokv(pa);
+@@ -2701,9 +2713,9 @@
+  *         (which indicates that memory wasn't able to get allocated).
+  */
+ MARK_AS_PMAP_TEXT pt_desc_t*
+-ptd_alloc(pmap_t pmap)
+-{
+-	pt_desc_t *ptdp = ptd_alloc_unlinked();
++ptd_alloc(pmap_t pmap, unsigned int alloc_flags)
++{
++	pt_desc_t *ptdp = ptd_alloc_unlinked(alloc_flags);
+ 
+ 	if (ptdp == NULL) {
+ 		return NULL;
+diff --git a/osfmk/arm/pmap/pmap_data.h b/osfmk/arm/pmap/pmap_data.h
+--- a/osfmk/arm/pmap/pmap_data.h
++++ b/osfmk/arm/pmap/pmap_data.h
+@@ -67,6 +67,16 @@
+  * pages (usually iBoot carved out memory or I/O).
+  */
+ extern pmap_paddr_t vm_first_phys, vm_last_phys;
++
++static inline bool
++pmap_allocates_from_aperture(void)
++{
++#if defined(__arm__) && defined(ARM_CORTEX_A53)
++	return arm_lpae_managed_outside_count != 0;
++#else
++	return false;
++#endif
++}
+ 
+ /**
+  * Return whether the given address represents a kernel-managed physical page.
+@@ -1896,7 +1906,7 @@
+ } pv_alloc_return_t;
+ 
+ extern pv_alloc_return_t pv_alloc(
+-	pmap_t, unsigned int, pmap_lock_mode_t, pv_entry_t **);
++	pmap_t, unsigned int, unsigned int options, pmap_lock_mode_t, pv_entry_t **);
+ extern void pv_free(pv_entry_t *);
+ extern void pv_list_free(pv_entry_t *, pv_entry_t *, int);
+ extern void pmap_compute_pv_targets(void);
+@@ -1905,8 +1915,8 @@
+ extern void pmap_remove_pv(pmap_t, pt_entry_t *, int, bool, bool *, bool *);
+ 
+ extern void ptd_bootstrap(pt_desc_t *, unsigned int);
+-extern pt_desc_t *ptd_alloc_unlinked(void);
+-extern pt_desc_t *ptd_alloc(pmap_t);
++extern pt_desc_t *ptd_alloc_unlinked(unsigned int alloc_flags);
++extern pt_desc_t *ptd_alloc(pmap_t, unsigned int alloc_flags);
+ extern void ptd_deallocate(pt_desc_t *);
+ extern void ptd_info_init(
+ 	pt_desc_t *, pmap_t, vm_map_address_t, unsigned int, pt_entry_t *);
+diff --git a/osfmk/arm/pmap.c b/osfmk/arm/pmap.c
+--- a/osfmk/arm/pmap.c
++++ b/osfmk/arm/pmap.c
+@@ -3143,6 +3143,8 @@
+ 
+ 	if (pmap == PMAP_NULL) {
+ 		ledger_dereference(ledger);
++		PMAP_TRACE(1, PMAP_CODE(PMAP__CREATE) | DBG_FUNC_END, 0, 0, 0);
++		return PMAP_NULL;
+ 	}
+ 
+ 	PMAP_TRACE(1, PMAP_CODE(PMAP__CREATE) | DBG_FUNC_END, VM_KERNEL_ADDRHIDE(pmap), PMAP_VASID(pmap), pmap->hw_asid);
+@@ -3656,15 +3658,18 @@
+ 		/*
+ 		 *  Allocate a VM page for the level x page table entries.
+ 		 */
+-		while (pmap_pages_alloc_zeroed(&pa, PAGE_SIZE, ((options & PMAP_TT_ALLOCATE_NOWAIT)? PMAP_PAGES_ALLOCATE_NOWAIT : 0)) != KERN_SUCCESS) {
+-			if (options & PMAP_OPTIONS_NOWAIT) {
++		const bool aperture_only = pmap_allocates_from_aperture();
++		const unsigned alloc_flags = (options & PMAP_TT_ALLOCATE_NOWAIT) ? PMAP_PAGES_ALLOCATE_NOWAIT : 0;
++		while (pmap_pages_alloc_zeroed(&pa, PAGE_SIZE, alloc_flags) != KERN_SUCCESS) {
++			if ((alloc_flags & PMAP_PAGES_ALLOCATE_NOWAIT) || aperture_only) {
+ 				return KERN_RESOURCE_SHORTAGE;
+ 			}
+ 			VM_PAGE_WAIT();
+ 		}
+ 
+-		while ((ptdp = ptd_alloc(pmap)) == NULL) {
+-			if (options & PMAP_OPTIONS_NOWAIT) {
++		const unsigned ptd_flags = aperture_only ? alloc_flags : PMAP_PAGES_ALLOCATE_NOWAIT;
++		while ((ptdp = ptd_alloc(pmap, ptd_flags)) == NULL) {
++			if ((options & PMAP_OPTIONS_NOWAIT) || aperture_only) {
+ 				pmap_pages_free(pa, PAGE_SIZE);
+ 				return KERN_RESOURCE_SHORTAGE;
+ 			}
+@@ -6275,7 +6280,7 @@
+ 
+ 				while (new_allocated_pves < 2) {
+ 					local_pv_free = &pmap_get_cpu_data()->pv_free;
+-					pv_status = pv_alloc(pmap, pai, lock_mode, &new_pve_p[new_allocated_pves]);
++					pv_status = pv_alloc(pmap, pai, options, lock_mode, &new_pve_p[new_allocated_pves]);
+ 					if (pv_status == PV_ALLOC_FAIL) {
+ 						break;
+ 					} else if (pv_status == PV_ALLOC_RETRY) {
+@@ -6983,7 +6988,7 @@
+ 			 * on 4KB hardware, we may already have allocated a page table descriptor for a
+ 			 * bootstrap request, so we check for an existing PTD here.
+ 			 */
+-			ptdp = ptd_alloc(pmap);
++			ptdp = ptd_alloc(pmap, PMAP_PAGES_ALLOCATE_NOWAIT);
+ 			if (ptdp == NULL) {
+ 				panic("%s: unable to allocate PTD", __func__);
+ 			}
+@@ -7087,8 +7092,8 @@
+ 		/*
+ 		 *	Allocate a VM page for the level 2 page table entries.
+ 		 */
+-		while (pmap_tt_allocate(pmap, &tt_p, PMAP_TT_L2_LEVEL, ((options & PMAP_TT_ALLOCATE_NOWAIT)? PMAP_PAGES_ALLOCATE_NOWAIT : 0)) != KERN_SUCCESS) {
+-			if (options & PMAP_OPTIONS_NOWAIT) {
++		while (pmap_tt_allocate(pmap, &tt_p, PMAP_TT_L2_LEVEL, options & PMAP_TT_ALLOCATE_NOWAIT) != KERN_SUCCESS) {
++			if ((options & PMAP_OPTIONS_NOWAIT) || pmap_allocates_from_aperture()) {
+ 				return KERN_RESOURCE_SHORTAGE;
+ 			}
+ 			VM_PAGE_WAIT();
+@@ -11035,7 +11040,10 @@
+ 	assert(kernel_text_addr != NULL);
+ 	assert(user_commpage_addr != NULL);
+ 
+-	(void) pmap_pages_alloc_zeroed(&pa, PAGE_SIZE, 0);
++	kr = pmap_pages_alloc_zeroed(&pa, PAGE_SIZE, 0);
++	if (kr != KERN_SUCCESS) {
++		panic("%s: commpage allocation failed: %d", __func__, kr);
++	}
+ 
+ 	kr = pmap_enter(kernel_pmap, _COMM_PAGE_BASE_ADDRESS, atop(pa), VM_PROT_READ | VM_PROT_WRITE, VM_PROT_NONE, VM_WIMG_USE_DEFAULT, TRUE);
+ 	assert(kr == KERN_SUCCESS);

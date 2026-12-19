@@ -1,0 +1,18 @@
+diff --git a/makedefs/MakeInc.def b/makedefs/MakeInc.def
+index 5f16e91..522071c 100644
+--- a/makedefs/MakeInc.def
++++ b/makedefs/MakeInc.def
+@@ -178,6 +179,13 @@ WARNFLAGS_STD := $(WARNFLAGS_STD) \
+ 	-Wno-error=c99-designator \
+ 	-Wno-error=reorder-init-list
+ 
++WARNFLAGS_STD := $(WARNFLAGS_STD) \
++	-Wno-error=suggest-override \
++	-Wno-error=suggest-destructor-override \
++	-Wno-error=unused-but-set-variable \
++	-Wno-error=cast-function-type \
++	-Wno-error=tautological-value-range-compare
++
+ # Hand-written sign conversion diagnostics are resolved, but the
+ # auto-generated ones need mig and iig to be updated to fix.  Disable the
+ # diagnostic here until we've completed that:

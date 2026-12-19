@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+    <key>CFBundleIdentifier</key><string>org.edk2sprd.driver.SC9832ECrypto</string>
+    <key>CFBundleExecutable</key><string>SC9832ECrypto</string>
+    <key>CFBundleName</key><string>SC9832ECrypto</string>
+    <key>CFBundlePackageType</key><string>KEXT</string>
+    <key>CFBundleVersion</key><string>1.0.0</string>
+    <key>OSBundleCompatibleVersion</key><string>1.0.0</string>
+    <key>OSBundleRequired</key><string>Root</string>
+    <key>OSBundleLibraries</key><dict>
+        <key>com.apple.kec.corecrypto</key><string>1.0</string>
+        <key>com.apple.iokit.IOCryptoAcceleratorFamily</key><string>1.0.1</string>
+        <key>com.apple.kpi.iokit</key><string>21.0.0</string>
+        <key>com.apple.kpi.libkern</key><string>21.0.0</string>
+        <key>com.apple.kpi.mach</key><string>21.0.0</string>
+    </dict>
+    <key>IOKitPersonalities</key><dict><key>Trusty AES-CBC</key><dict>
+        <key>CFBundleIdentifier</key><string>org.edk2sprd.driver.SC9832ECrypto</string>
+        <key>IOClass</key><string>SC9832ECrypto</string>
+        <key>IOMatchCategory</key><string>SC9832ECrypto</string>
+        <key>IOProviderClass</key><string>SC9832ETrusty</string>
+    </dict></dict>
+</dict></plist>

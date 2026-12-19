@@ -1,0 +1,190 @@
+diff --git a/osfmk/arm/arm_lpae_bootstrap.h b/osfmk/arm/arm_lpae_bootstrap.h
+index a0add22..725bae2 100644
+--- a/osfmk/arm/arm_lpae_bootstrap.h
++++ b/osfmk/arm/arm_lpae_bootstrap.h
+@@ -47,20 +47,18 @@ arm_lpae_bootstrap_child(struct arm_lpae_bootstrap *map, uint64_t *entry)
+ 	return table;
+ }
+ 
+-// Build an offline TTBR0 tree for EAE=1 and T0SZ=T1SZ=0. The caller supplies a
++// Build an offline full-width level-1 tree. The caller supplies a
+ // page-aligned pool backed by contiguous RAM within the 40-bit PA space,
+-// allocates root page 0 first, and sets MAIR Attr0 to Normal WB.
++// allocates a root from the same pool, and supplies attributes for each range.
+ // Physical ranges are placed next to each other in VA space in input order.
+ // Discard the tree on failure, since earlier entries in the range may be present.
+ static inline bool
+-arm_lpae_bootstrap_map(struct arm_lpae_bootstrap *map, uint32_t virtual_base,
+-    const struct arm_lpae_phys_range *ranges, size_t range_count, bool executable)
++arm_lpae_bootstrap_map_at_root(struct arm_lpae_bootstrap *map, uint64_t *root,
++    uint32_t virtual_base, const struct arm_lpae_phys_range *ranges, size_t range_count,
++    uint64_t attributes)
+ {
+ 	uint64_t va = virtual_base;
+-	uint64_t attributes = ARM_LPAE_STAGE1_AF | ARM_LPAE_STAGE1_INNER_SHARED;
+-	if (!executable) {
+-		attributes |= ARM_LPAE_STAGE1_NEVER_EXECUTE;
+-	}
++	attributes |= ARM_LPAE_STAGE1_AF;
+ 	for (size_t index = 0; index < range_count; index++) {
+ 		uint64_t pa = ranges[index].base, length = ranges[index].size;
+ 		if (((va | pa | length) & (ARM_LPAE_PAGE_BYTES - 1)) != 0 ||
+@@ -70,7 +68,7 @@ arm_lpae_bootstrap_map(struct arm_lpae_bootstrap *map, uint32_t virtual_base,
+ 		}
+ 		while (length != 0) {
+ 			uint64_t *blocks = arm_lpae_bootstrap_child(map,
+-			    &map->tables[0][va >> ARM_LPAE_ROOT_SHIFT]);
++			    &root[va >> ARM_LPAE_ROOT_SHIFT]);
+ 			if (blocks == NULL) {
+ 				return false;
+ 			}
+@@ -98,4 +96,82 @@ arm_lpae_bootstrap_map(struct arm_lpae_bootstrap *map, uint32_t virtual_base,
+ 	return true;
+ }
+ 
++#define ARM_LPAE_STAGE1_AP_READ_ONLY    (UINT64_C(1) << 7)
++#define ARM_LPAE_STAGE1_ATTR_DEVICE     (UINT64_C(1) << 2)
++#define ARM_LPAE_STAGE1_ATTR_NOCACHE    (UINT64_C(2) << 2)
++
++static inline bool
++arm_lpae_bootstrap_map(struct arm_lpae_bootstrap *map, uint32_t virtual_base,
++    const struct arm_lpae_phys_range *ranges, size_t range_count, bool executable)
++{
++	return arm_lpae_bootstrap_map_at_root(map, map->tables[0], virtual_base, ranges, range_count,
++	           ARM_LPAE_STAGE1_INNER_SHARED | (executable ? 0 : ARM_LPAE_STAGE1_NEVER_EXECUTE));
++}
++
++struct arm_lpae_kernel_mapping {
++	uint32_t virtual_base;
++	struct arm_lpae_phys_range physical;
++	uint64_t attributes;
++};
++
++struct arm_lpae_boot_roots {
++	uint32_t resume_ttbr0;
++	uint32_t resume_ttbr1;
++	uint32_t kernel_ttbr1;
++};
++
++// The permanent kernel map lies above the 2 GiB split and includes the virtual
++// reset trampoline, vectors, stack and page-table pool. The resume root adds
++// only the executable identity range supplied by the caller. Its virtual
++// address must be disjoint from the permanent mappings.
++static inline bool
++arm_lpae_bootstrap_build_roots(struct arm_lpae_bootstrap *map,
++    const struct arm_lpae_kernel_mapping *mappings, size_t mapping_count,
++    struct arm_lpae_phys_range resume_identity, struct arm_lpae_boot_roots *roots)
++{
++	const uint64_t split = UINT64_C(1) << 31;
++	const uint64_t address_limit = UINT64_C(1) << 32;
++	if (resume_identity.size == 0 || map->table_phys >= address_limit ||
++	    map->table_count > (address_limit - map->table_phys) / ARM_LPAE_PAGE_BYTES ||
++	    resume_identity.base >= address_limit ||
++	    resume_identity.size > address_limit - resume_identity.base) {
++		return false;
++	}
++
++	uint64_t kernel_pa = map->table_phys + map->used_tables * ARM_LPAE_PAGE_BYTES;
++	uint64_t *kernel_root = arm_lpae_bootstrap_alloc_table(map);
++	if (kernel_root == NULL) {
++		return false;
++	}
++	uint64_t resume_pa = map->table_phys + map->used_tables * ARM_LPAE_PAGE_BYTES;
++	uint64_t *resume_root = arm_lpae_bootstrap_alloc_table(map);
++	if (resume_root == NULL) {
++		return false;
++	}
++
++	for (size_t index = 0; index < mapping_count; index++) {
++		const struct arm_lpae_kernel_mapping *mapping = &mappings[index];
++		if (mapping->virtual_base < split ||
++		    !arm_lpae_bootstrap_map_at_root(map, kernel_root, mapping->virtual_base,
++		    &mapping->physical, 1, mapping->attributes) ||
++		    !arm_lpae_bootstrap_map_at_root(map, resume_root, mapping->virtual_base,
++		    &mapping->physical, 1, mapping->attributes)) {
++			return false;
++		}
++	}
++
++	if (!arm_lpae_bootstrap_map_at_root(map, resume_root, (uint32_t)resume_identity.base,
++	    &resume_identity, 1, ARM_LPAE_STAGE1_INNER_SHARED | ARM_LPAE_STAGE1_AP_READ_ONLY)) {
++		return false;
++	}
++
++	// With T0SZ=T1SZ=1, TTBR1 starts at full-root entry 2 and uses two entries.
++	*roots = (struct arm_lpae_boot_roots){
++		.resume_ttbr0 = (uint32_t)resume_pa,
++		.resume_ttbr1 = (uint32_t)(resume_pa + 2 * sizeof(uint64_t)),
++		.kernel_ttbr1 = (uint32_t)(kernel_pa + 2 * sizeof(uint64_t)),
++	};
++	return true;
++}
++
+ #endif
+diff --git a/osfmk/arm/pmap.c b/osfmk/arm/pmap.c
+index 1f8d0cc..4ccb90d 100644
+--- a/osfmk/arm/pmap.c
++++ b/osfmk/arm/pmap.c
+@@ -13501,6 +13501,62 @@ pmap_test(void)
+ 	kfree_data(tables, table_count * sizeof(*tables));
+ 	T_ASSERT(contiguous, "Keep full physical addresses in adjacent LPAE mappings");
+ 	T_ASSERT(walked, "Resolve LPAE mappings using full and split roots");
++	const size_t boot_count = 8;
++	const size_t isolated_count = 6;
++	tables = kalloc_data(boot_count * sizeof(*tables), Z_WAITOK);
++	T_ASSERT_NOTNULL(tables, "Allocate permanent and resume root tables");
++	map = (struct arm_lpae_bootstrap){
++		.tables = tables,
++		.table_phys = 0x60000000,
++		.table_count = isolated_count,
++	};
++	const struct arm_lpae_kernel_mapping kernel[] = {
++		{ 0x80000000, { 0xc0000000, ARM_LPAE_BLOCK_BYTES },
++		  ARM_LPAE_STAGE1_INNER_SHARED | ARM_LPAE_STAGE1_AP_READ_ONLY },
++		{ 0x80200000, { UINT64_C(0x100000000), ARM_LPAE_BLOCK_BYTES },
++		  ARM_LPAE_STAGE1_INNER_SHARED | ARM_LPAE_STAGE1_NEVER_EXECUTE },
++	};
++	struct arm_lpae_boot_roots roots;
++	const struct arm_lpae_phys_range identity = { 0xc0001000, ARM_LPAE_PAGE_BYTES };
++	bool built = arm_lpae_bootstrap_build_roots(&map, kernel, sizeof(kernel) / sizeof(kernel[0]),
++	    identity, &roots);
++	bool isolated = false;
++	if (built && roots.resume_ttbr0 == 0x60001000 &&
++	    roots.resume_ttbr1 == 0x60001010 && roots.kernel_ttbr1 == 0x60000010) {
++		const uint64_t *resume = &tables[1][2];
++		const uint64_t *permanent = &tables[0][2];
++		const uint64_t *identity_l2 = pmap_test_lpae_table(resume[1] & ARM_LPAE_OUTPUT_MASK, &map);
++		const uint64_t *identity_l3 = identity_l2 == NULL ? NULL :
++		    pmap_test_lpae_table(identity_l2[0] & ARM_LPAE_OUTPUT_MASK, &map);
++		isolated = map.used_tables == isolated_count && tables[1][0] == 0 && tables[1][1] == 0 &&
++		    identity_l3 != NULL && identity_l3[1] == UINT64_C(0xc0001783) && arm_lpae_walk(resume, 0xc0001020, split, true, pmap_test_lpae_table, &map) == 0xc0001020 &&
++		    arm_lpae_walk(permanent, 0xc0001020, split, true, pmap_test_lpae_table, &map) == 0 &&
++		    arm_lpae_walk(resume, 0x80000040, split, true, pmap_test_lpae_table, &map) == 0xc0000040 &&
++		    arm_lpae_walk(permanent, 0x80200100, split, true, pmap_test_lpae_table, &map) == UINT64_C(0x100000100);
++	}
++	map.used_tables = 0;
++	map.table_count = isolated_count - 1;
++	bool exhausted = !arm_lpae_bootstrap_build_roots(&map, kernel, sizeof(kernel) / sizeof(kernel[0]),
++	    identity, &roots) && map.used_tables == map.table_count;
++
++	map.used_tables = 0;
++	map.table_count = boot_count;
++	const struct arm_lpae_phys_range crossing = {
++		0x7ffff000, 2 * ARM_LPAE_PAGE_BYTES
++	};
++	// Keep the permanent VA away from the identity range at the split.
++	const struct arm_lpae_kernel_mapping separated = {
++		0x80400000, kernel[0].physical, kernel[0].attributes
++	};
++	built = arm_lpae_bootstrap_build_roots(&map, &separated, 1, crossing, &roots);
++	bool crossed = built &&
++	    arm_lpae_walk(tables[1], 0x7ffffffc, split, false, pmap_test_lpae_table, &map) == 0x7ffffffc &&
++	    arm_lpae_walk(&tables[1][2], 0x80000004, split, true, pmap_test_lpae_table, &map) == 0x80000004 &&
++	    arm_lpae_walk(&tables[0][2], 0x80000004, split, true, pmap_test_lpae_table, &map) == 0;
++	kfree_data(tables, boot_count * sizeof(*tables));
++	T_ASSERT(isolated, "Only the LPAE resume roots contain the identity trampoline");
++	T_ASSERT(exhausted, "Stop when the LPAE page-table pool is exhausted");
++	T_ASSERT(crossed, "Map both sides of an identity range crossing the TTBR split");
+ #endif /* __arm64__ */
+ 	T_PASS("completed pmap_test successfully");
+ 	return KERN_SUCCESS;

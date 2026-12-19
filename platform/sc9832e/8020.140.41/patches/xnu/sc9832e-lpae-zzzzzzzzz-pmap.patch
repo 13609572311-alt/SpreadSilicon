@@ -1,0 +1,3599 @@
+diff --git a/iokit/Kernel/IODMACommand.cpp b/iokit/Kernel/IODMACommand.cpp
+--- a/iokit/Kernel/IODMACommand.cpp
++++ b/iokit/Kernel/IODMACommand.cpp
+@@ -418,7 +418,7 @@
+ 		    && fMapper) {
+ 			fInternalState->fCheckAddressing = false;
+ 		} else {
+-			fInternalState->fCheckAddressing = (fNumAddressBits && (highPage >= (1UL << (fNumAddressBits - PAGE_SHIFT))));
++			fInternalState->fCheckAddressing = (fNumAddressBits && fNumAddressBits < 64 && (ptoa_64(highPage) >> fNumAddressBits) != 0);
+ 		}
+ 
+ 		fInternalState->fNewMD = true;
+@@ -609,9 +609,19 @@
+ OSSharedPtr<IOBufferMemoryDescriptor>
+ IODMACommand::createCopyBuffer(IODirection direction, UInt64 length)
+ {
+-	mach_vm_address_t mask = 0xFFFFF000;    //state->fSourceAlignMask
++	mach_vm_address_t mask = UINT32_MAX & ~((mach_vm_address_t)PAGE_MASK);
++	IOOptionBits options = direction;
++	if (!fMapper) {
++		options |= kIOMemoryMapperNone;
++		if (fNumAddressBits && fNumAddressBits < 32) {
++			mask = ((1ULL << fNumAddressBits) - 1) & ~((mach_vm_address_t)PAGE_MASK);
++			if (!mask) {
++				return nullptr;
++			}
++		}
++	}
+ 	return IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
+-	           direction, length, mask);
++	           options, length, mask);
+ }
+ 
+ IOReturn
+@@ -652,12 +662,10 @@
+ 
+ 			DEBG("preflight fCopyPageCount %d\n", state->fCopyPageCount);
+ 
+-			if (!fMapper && !state->fDoubleBuffer) {
++			// The low-page allocator only guarantees a 32-bit DMA address.
++			if (!fMapper && !state->fDoubleBuffer &&
++			    (!fNumAddressBits || fNumAddressBits >= 32)) {
+ 				kern_return_t kr;
+-
+-				if (fMapper) {
+-					panic("fMapper copying");
+-				}
+ 
+ 				kr = vm_page_alloc_list(state->fCopyPageCount,
+ 				    (kma_flags_t)(KMA_LOMEM | KMA_NOPAGEWAIT), &mapBase);
+@@ -941,7 +949,7 @@
+ 					mdOp              = kIOMDFirstSegment;
+ 					segCount          = 0;
+ 					for (index = 0; index < length; segCount++) {
+-						walkArgs->fOffset = state->fPreparedOffset + index;
++						walkArgs->fOffset = mapArgs.fOffset + index;
+ 
+ 						ret    = md->dmaCommandOperation(mdOp, &walkState, sizeof(walkState));
+ 						mdOp   = kIOMDWalkSegments;
+@@ -984,7 +992,7 @@
+ 					mdOp = kIOMDFirstSegment;
+ 					segCount = 0;
+ 					for (insertOffset = 0, index = 0; index < length; segCount++) {
+-						walkArgs->fOffset = state->fPreparedOffset + index;
++						walkArgs->fOffset = mapArgs.fOffset + index;
+ 						ret = md->dmaCommandOperation(mdOp, &walkState, sizeof(walkState));
+ 						mdOp = kIOMDWalkSegments;
+ 						if (ret != kIOReturnSuccess) {
+@@ -1402,9 +1410,13 @@
+ 			}
+ 
+ 			if (!done) {
+-				IOMemoryDescriptor * memory =
+-				    internalState->fCopyMD ? internalState->fCopyMD.get() : fMemory.get();
++				IOMemoryDescriptor *memory = fMemory.get();
++				if (internalState->fCopyMD) {
++					memory = internalState->fCopyMD.get();
++					state->fOffset = offset - internalState->fPreparedOffset;
++				}
+ 				rtn = memory->dmaCommandOperation(mdOp, fState, sizeof(fState));
++				state->fOffset = offset;
+ 				mdOp = kIOMDWalkSegments;
+ 			}
+ #if 0
+diff --git a/iokit/Kernel/IODeviceTreeSupport.cpp b/iokit/Kernel/IODeviceTreeSupport.cpp
+--- a/iokit/Kernel/IODeviceTreeSupport.cpp
++++ b/iokit/Kernel/IODeviceTreeSupport.cpp
+@@ -1101,7 +1101,26 @@
+ 	return;
+ }
+ 
+-#if  defined(__arm64__)
++static UInt64
++CellsValue(UInt32 numCells, const UInt32 *cells)
++{
++	if (numCells <= 1) {
++		return numCells ? cells[0] : 0;
++	}
++#if defined(__arm64__) || defined(__arm__)
++	return ((UInt64)cells[numCells - 1] << 32) | cells[numCells - 2];
++#else
++	return IOPhysical32(cells[numCells - 2], cells[numCells - 1]);
++#endif
++}
++
++#if defined(ARM32_LPAE)
++static SInt64
++DefaultCompare(UInt32 cellCount, UInt32 left[], UInt32 right[])
++{
++	return (SInt64)(CellsValue(cellCount, left) - CellsValue(cellCount, right));
++}
++#elif defined(__arm64__)
+ static SInt64
+ DefaultCompare( UInt32 cellCount, UInt32 left[], UInt32 right[] )
+ {
+@@ -1150,20 +1169,6 @@
+ 	}
+ }
+ 
+-static IOPhysicalAddress
+-CellsValue( UInt32 numCells, UInt32 *cells)
+-{
+-	if (numCells == 1) {
+-		return IOPhysical32( 0, cells[0] );
+-	} else {
+-#if defined(__arm64__) || defined(arm)
+-		return IOPhysical32( cells[numCells - 1], cells[numCells - 2] );
+-#else
+-		return IOPhysical32( cells[numCells - 2], cells[numCells - 1] );
+-#endif
+-	}
+-}
+-
+ void
+ IODTGetCellCounts( IORegistryEntry * regEntry,
+     UInt32 * sizeCount, UInt32 * addressCount)
+@@ -1183,10 +1188,10 @@
+ // Range[]: child-addr  our-addr  child-len
+ // #cells:    child       ours     child
+ 
+-bool
+-IODTResolveAddressCell( IORegistryEntry * startEntry,
++static bool
++IODTResolveAddressCell64( IORegistryEntry * startEntry,
+     UInt32 cellsIn[],
+-    IOPhysicalAddress * phys, IOPhysicalLength * lenOut )
++    UInt64 * phys, UInt64 * lenOut )
+ {
+ 	IORegistryEntry     * parent = NULL;
+ 	IORegistryEntry * regEntry;
+@@ -1199,7 +1204,6 @@
+ 	UInt32              childSizeCells, childAddressCells;
+ 	UInt32              childCells;
+ 	UInt32              cell[8], propLen;
+-	UInt64              offset = 0;
+ 	UInt32              endCell[8];
+ 	UInt32              *range;
+ 	UInt32              *lookRange;
+@@ -1227,8 +1231,7 @@
+ 		prop = OSDynamicCast( OSData, regEntry->getProperty( gIODTRangeKey ));
+ 		if (NULL == prop) {
+ 			/* end of the road */
+-			*phys = CellsValue( childAddressCells, cell );
+-			*phys += offset;
++			*phys = CellsValue(childAddressCells, cell);
+ 			break;
+ 		}
+ 
+@@ -1252,10 +1255,11 @@
+ 				IOLockUnlock(gIODTResolvers->lock);
+ 			}
+ 
+-			if (!compare && (addressCells == childAddressCells)) {
+-				compare = DefaultCompare;
+-			}
+-			if (!compare) {
++			if (!compare && addressCells != childAddressCells
++#if defined(ARM32_LPAE)
++			    && (addressCells > 2 || childAddressCells > 2)
++#endif
++			    ) {
+ 				panic("There is no mixed comparison function yet...");
+ 			}
+ 
+@@ -1263,25 +1267,33 @@
+ 			    range < endRanges;
+ 			    range += (childCells + addressCells)) {
+ 				// is cell start within range?
+-				diff = (*compare)( childAddressCells, cell, range );
++				diff = compare ? compare(childAddressCells, cell, range) :
++				    DefaultCompare(childAddressCells, cell, range);
+ 
+ 				if (childAddressCells > sizeof(endCell) / sizeof(endCell[0])) {
+ 					panic("IODTResolveAddressCell: Invalid device tree (%u)", (uint32_t)childAddressCells);
+ 				}
+ 
+-				bcopy(range, endCell, childAddressCells * sizeof(UInt32));
+-
+ 				rangeLen = CellsValue(childSizeCells, range + childAddressCells + addressCells);
+-				AddLengthToCells(childAddressCells, endCell, rangeLen);
+-
+-				diff2 = (*compare)( childAddressCells, cell, endCell );
++				if (compare) {
++					bcopy(range, endCell, childAddressCells * sizeof(UInt32));
++					AddLengthToCells(childAddressCells, endCell, rangeLen);
++					diff2 = compare(childAddressCells, cell, endCell);
++				} else {
++					diff2 = diff >= 0 && (UInt64)diff >= rangeLen ? 0 : -1;
++				}
+ 
+ 				// if start of cell < start of range, or end of range >= start of cell, skip
+ 				if ((diff < 0) || (diff2 >= 0)) {
+ 					continue;
+ 				}
+ 
+-				len = CellsValue(childSizeCells, cell + childAddressCells);
++				len = *lenOut;
++#if defined(ARM32_LPAE)
++				if (!compare && childAddressCells == 1 && len > (1ULL << 32) - cell[0]) {
++					continue;
++				}
++#endif
+ 				ok = (0 == len);
+ 
+ 				if (!ok) {
+@@ -1294,8 +1306,11 @@
+ 					    lookRange < endRanges;
+ 					    lookRange += (childCells + addressCells)) {
+ 						// make sure end of cell >= range start
+-						endDiff = (*compare)( childAddressCells, endCell, lookRange );
+-						if (endDiff < 0) {
++						endDiff = compare ? compare(childAddressCells, endCell, lookRange) :
++						    DefaultCompare(childAddressCells, endCell, lookRange);
++						const UInt64 lookRangeLen = CellsValue(childSizeCells,
++						    lookRange + childAddressCells + addressCells);
++						if (endDiff < 0 || (UInt64)endDiff >= lookRangeLen) {
+ 							continue;
+ 						}
+ 
+@@ -1310,7 +1325,11 @@
+ 						continue;
+ 					}
+ 				}
+-				offset += diff;
++				break;
++			}
++
++			if (!ok) {
++				OSSafeReleaseNULL(parent);
+ 				break;
+ 			}
+ 
+@@ -1320,8 +1339,30 @@
+ 
+ 			// Get the physical start of the range from our parent
+ 			bcopy( range + childAddressCells, cell, sizeof(UInt32) * addressCells );
+-			bzero( cell + addressCells, sizeof(UInt32) * sizeCells );
+-		} /* else zero length range => pass thru to parent */
++			if (addressCells == 1 && (UInt64)diff > UINT32_MAX - cell[0]) {
++				ok = false;
++				OSSafeReleaseNULL(parent);
++				break;
++			}
++			AddLengthToCells(addressCells, cell, diff);
++		} else if (addressCells != childAddressCells && addressCells <= 2 && childAddressCells <= 2) {
++			if (addressCells == 2) {
++#if defined(__arm64__) || defined(__arm__)
++				cell[1] = 0;
++#else
++				cell[1] = cell[0];
++				cell[0] = 0;
++#endif
++			} else {
++				const UInt64 forwarded = CellsValue(childAddressCells, cell);
++				if (forwarded > UINT32_MAX) {
++					ok = false;
++					OSSafeReleaseNULL(parent);
++					break;
++				}
++				cell[0] = (UInt32)forwarded;
++			}
++		}
+ 
+ 		OSSafeReleaseNULL(regEntry);
+ 		regEntry                = parent;
+@@ -1336,6 +1377,26 @@
+ 	return ok;
+ }
+ 
++bool
++IODTResolveAddressCell(IORegistryEntry *startEntry, UInt32 cellsIn[],
++    IOPhysicalAddress *phys, IOPhysicalLength *length)
++{
++	UInt64 address64, length64;
++	if (!IODTResolveAddressCell64(startEntry, cellsIn, &address64, &length64) ||
++	    address64 != (IOPhysicalAddress)address64 ||
++	    length64 != (IOPhysicalLength)length64) {
++		return false;
++	}
++#if defined(ARM32_LPAE)
++	if (length64 > (1ULL << 32) - address64) {
++		return false;
++	}
++#endif
++	*phys = (IOPhysicalAddress)address64;
++	*length = (IOPhysicalLength)length64;
++	return true;
++}
++
+ 
+ OSArray *
+ IODTResolveAddressing( IORegistryEntry * regEntry,
+@@ -1347,8 +1408,7 @@
+ 	UInt32                              sizeCells, addressCells, cells;
+ 	int                                 i, num;
+ 	UInt32                              *reg;
+-	IOPhysicalAddress   phys;
+-	IOPhysicalLength    len;
++	UInt64                              phys, len;
+ 	OSArray                             *array;
+ 
+ 	array = NULL;
+@@ -1374,15 +1434,18 @@
+ 		}
+ 
+ 		for (i = 0; i < num; i++) {
+-			if (IODTResolveAddressCell( parentEntry, reg, &phys, &len )) {
++			if (IODTResolveAddressCell64(parentEntry, reg, &phys, &len)) {
+ 				IODeviceMemory *range;
+ 				range = NULL;
+ 				if (parent) {
+-					range = IODeviceMemory::withSubRange( parent,
+-					    phys - parent->getPhysicalSegment(0, NULL, kIOMemoryMapperNone), len );
++					const UInt64 offset = phys - parent->getPhysicalSegment(0, NULL, kIOMemoryMapperNone);
++					if (offset <= parent->getLength() && len <= parent->getLength() - offset) {
++						range = IODeviceMemory::withSubRange(parent, offset, len);
++					}
+ 				}
+ 				if (NULL == range) {
+-					range = IODeviceMemory::withRange( phys, len );
++					range = (IODeviceMemory *)IOMemoryDescriptor::withAddressRange(
++					    phys, len, kIODirectionNone | kIOMemoryMapperNone, NULL);
+ 				}
+ 				if (range) {
+ 					array->setObject( range );
+diff --git a/iokit/Kernel/IOLib.cpp b/iokit/Kernel/IOLib.cpp
+--- a/iokit/Kernel/IOLib.cpp
++++ b/iokit/Kernel/IOLib.cpp
+@@ -756,12 +756,16 @@
+ 		    || (alignment > page_size);
+ 
+ 		if (!contiguous) {
+-#if __arm__ || __arm64__
++#if (__arm__ || __arm64__) && !defined(ARM32_LPAE)
+ 			if (maxPhys >= (mach_vm_address_t)(gPhysBase + gPhysSize)) {
+ 				maxPhys = 0;
+ 			} else
+ #endif
++#if defined(ARM32_LPAE)
++			if (maxPhys == UINT32_MAX) {
++#else
+ 			if (maxPhys <= 0xFFFFFFFF) {
++#endif
+ 				maxPhys = 0;
+ 				options = (kma_flags_t)(options | KMA_LOMEM);
+ 			} else if (gIOLastPage && (atop_64(maxPhys) > gIOLastPage)) {
+@@ -770,7 +774,7 @@
+ 		}
+ 		if (contiguous || maxPhys) {
+ 			kr = kmem_alloc_contig(kernel_map, &virt, size,
+-			    alignMask, (ppnum_t) atop(maxPhys), (ppnum_t) atop(alignMask),
++			    alignMask, (ppnum_t) atop_64(maxPhys), (ppnum_t) atop_64(alignMask),
+ 			    options, IOMemoryTag(kernel_map));
+ 		} else {
+ 			kr = kernel_memory_allocate(kernel_map, &virt,
+diff --git a/iokit/Kernel/IOMemoryCursor.cpp b/iokit/Kernel/IOMemoryCursor.cpp
+--- a/iokit/Kernel/IOMemoryCursor.cpp
++++ b/iokit/Kernel/IOMemoryCursor.cpp
+@@ -142,10 +142,22 @@
+ 
+ 	while ((seg.location) || (fromPosition < inDescriptorLength)) {
+ 		if (!seg.location) {
+-			seg.location = inDescriptor->getPhysicalSegment(
+-				fromPosition, (IOByteCount*)&seg.length);
+-			assert(seg.location);
+-			assert(seg.length);
++			IOByteCount length = 0;
++			const addr64_t address = inDescriptor->getPhysicalSegment(fromPosition, &length, 0);
++#ifndef __LP64__
++			// A 32-bit cursor cannot describe a segment crossing the DMA address limit.
++			const addr64_t limit = UINT64_C(1) << 32;
++			if (address >= limit) {
++				break;
++			}
++			if (length > limit - address) {
++				length = (IOByteCount)(limit - address);
++			}
++#endif
++			assert(address);
++			assert(length);
++			seg.location = (IOPhysicalAddress)address;
++			seg.length = length;
+ 			fromPosition += seg.length;
+ 		}
+ 
+@@ -153,7 +165,7 @@
+ 			curTransferSize += seg.length;
+ 			curSeg = seg;
+ 			seg.location = 0;
+-		} else if ((curSeg.location + curSeg.length == seg.location)) {
++		} else if (((addr64_t)curSeg.location + curSeg.length == seg.location)) {
+ 			curTransferSize += seg.length;
+ 			curSeg.length += seg.length;
+ 			seg.location = 0;
+diff --git a/iokit/Kernel/IOMemoryDescriptor.cpp b/iokit/Kernel/IOMemoryDescriptor.cpp
+--- a/iokit/Kernel/IOMemoryDescriptor.cpp
++++ b/iokit/Kernel/IOMemoryDescriptor.cpp
+@@ -2193,12 +2193,11 @@
+ 
+ #ifndef __LP64__
+ 			case kIOMemoryTypeVirtual64:
+-			case kIOMemoryTypePhysical64:
+-				if (count == 1
+-#ifndef __arm__
+-				    && (((IOAddressRange *) buffers)->address + ((IOAddressRange *) buffers)->length) <= 0x100000000ULL
+-#endif
+-				    ) {
++			case kIOMemoryTypePhysical64: {
++				const IOAddressRange *ranges = (const IOAddressRange *) buffers;
++				if (count == 1 && ranges[0].address <= UINT32_MAX &&
++				    ranges[0].length <= UINT32_MAX &&
++				    ranges[0].length <= (1ULL << 32) - ranges[0].address) {
+ 					if (kIOMemoryTypeVirtual64 == type) {
+ 						type = kIOMemoryTypeVirtual;
+ 					} else {
+@@ -2217,6 +2216,7 @@
+ 				}
+ 				bcopy(buffers, _ranges.v, count * sizeof(IOAddressRange));
+ 				break;
++			}
+ #endif /* !__LP64__ */
+ 			case kIOMemoryTypeVirtual:
+ 			case kIOMemoryTypePhysical:
+@@ -2798,7 +2798,7 @@
+ #endif
+ 	static const uint8_t num_segments_long = 2;
+ 
+-	IOPhysicalAddress segments_page[num_segments_page];
++	ppnum_t          segments_page[num_segments_page];
+ 	IOPhysicalRange   segments_long[num_segments_long];
+ 	memset(segments_page, UINT32_MAX, sizeof(segments_page));
+ 	memset(segments_long, 0, sizeof(segments_long));
+@@ -2806,13 +2806,16 @@
+ 	uint8_t segment_page_idx = 0;
+ 	uint8_t segment_long_idx = 0;
+ 
+-	IOPhysicalRange physical_segment;
+-	for (IOByteCount offset = 0; offset < getLength(); offset += physical_segment.length) {
+-		physical_segment.address = getPhysicalSegment(offset, &physical_segment.length);
+-
+-		if (physical_segment.length == 0) {
+-			break;
+-		}
++	addr64_t address = 0;
++	IOByteCount remaining = 0;
++	for (IOByteCount offset = 0; offset < getLength();) {
++		if (remaining == 0) {
++			address = getPhysicalSegment(offset, &remaining, 0);
++			if (remaining == 0) {
++				break;
++			}
++		}
++		IOByteCount segment_length = remaining;
+ 
+ 		/**
+ 		 * Most IOMemoryDescriptors are made up of many individual physically discontiguous pages.  To optimize for trace
+@@ -2837,10 +2840,20 @@
+ 		 * 3. after completing all iterations emit events in the current queue
+ 		 */
+ 
++#ifndef __LP64__
++		// The long trace record has 32-bit byte addresses; page records carry page numbers.
++		const uint64_t long_record_limit = UINT64_C(1) << 32;
++		const bool fits_long_record = address < long_record_limit;
++		const addr64_t record_bytes = fits_long_record ? long_record_limit - address :
++		    PAGE_SIZE - (address & PAGE_MASK);
++		if (segment_length > record_bytes) {
++			segment_length = (IOByteCount)record_bytes;
++		}
++#endif
+ 		bool emit_page = false;
+ 		bool emit_long = false;
+-		if ((physical_segment.address & PAGE_MASK) == 0 && physical_segment.length == PAGE_SIZE) {
+-			segments_page[segment_page_idx] = physical_segment.address;
++		if ((address & PAGE_MASK) == 0 && segment_length == PAGE_SIZE) {
++			segments_page[segment_page_idx] = (ppnum_t)atop_64(address);
+ 			segment_page_idx++;
+ 
+ 			emit_long = segment_long_idx != 0;
+@@ -2855,20 +2868,25 @@
+ 			if (os_unlikely(emit_page)) {
+ #if __LP64__
+ 				IOTimeStampConstant(IODBG_IOMDPA(IOMDPA_SEGMENTS_PAGE),
+-				    ((uintptr_t) atop_64(segments_page[0]) << 32) | (ppnum_t) atop_64(segments_page[1]),
+-				    ((uintptr_t) atop_64(segments_page[2]) << 32) | (ppnum_t) atop_64(segments_page[3]),
+-				    ((uintptr_t) atop_64(segments_page[4]) << 32) | (ppnum_t) atop_64(segments_page[5]),
+-				    ((uintptr_t) atop_64(segments_page[6]) << 32) | (ppnum_t) atop_64(segments_page[7]));
++				    ((uintptr_t) segments_page[0] << 32) | (ppnum_t) segments_page[1],
++				    ((uintptr_t) segments_page[2] << 32) | (ppnum_t) segments_page[3],
++				    ((uintptr_t) segments_page[4] << 32) | (ppnum_t) segments_page[5],
++				    ((uintptr_t) segments_page[6] << 32) | (ppnum_t) segments_page[7]);
+ #else
+ 				IOTimeStampConstant(IODBG_IOMDPA(IOMDPA_SEGMENTS_PAGE),
+-				    (ppnum_t) atop_32(segments_page[1]),
+-				    (ppnum_t) atop_32(segments_page[2]),
+-				    (ppnum_t) atop_32(segments_page[3]),
+-				    (ppnum_t) atop_32(segments_page[4]));
++				    segments_page[0],
++				    segments_page[1],
++				    segments_page[2],
++				    segments_page[3]);
+ #endif
+ 			}
+ 		} else {
+-			segments_long[segment_long_idx] = physical_segment;
++#if __LP64__
++			segments_long[segment_long_idx].address = address;
++#else
++			segments_long[segment_long_idx].address = fits_long_record ? (IOPhysicalAddress)address : 0;
++#endif
++			segments_long[segment_long_idx].length = segment_length;
+ 			segment_long_idx++;
+ 
+ 			emit_page = segment_page_idx != 0;
+@@ -2877,16 +2895,16 @@
+ 			if (os_unlikely(emit_page)) {
+ #if __LP64__
+ 				IOTimeStampConstant(IODBG_IOMDPA(IOMDPA_SEGMENTS_PAGE),
+-				    ((uintptr_t) atop_64(segments_page[0]) << 32) | (ppnum_t) atop_64(segments_page[1]),
+-				    ((uintptr_t) atop_64(segments_page[2]) << 32) | (ppnum_t) atop_64(segments_page[3]),
+-				    ((uintptr_t) atop_64(segments_page[4]) << 32) | (ppnum_t) atop_64(segments_page[5]),
+-				    ((uintptr_t) atop_64(segments_page[6]) << 32) | (ppnum_t) atop_64(segments_page[7]));
++				    ((uintptr_t) segments_page[0] << 32) | (ppnum_t) segments_page[1],
++				    ((uintptr_t) segments_page[2] << 32) | (ppnum_t) segments_page[3],
++				    ((uintptr_t) segments_page[4] << 32) | (ppnum_t) segments_page[5],
++				    ((uintptr_t) segments_page[6] << 32) | (ppnum_t) segments_page[7]);
+ #else
+ 				IOTimeStampConstant(IODBG_IOMDPA(IOMDPA_SEGMENTS_PAGE),
+-				    (ppnum_t) atop_32(segments_page[1]),
+-				    (ppnum_t) atop_32(segments_page[2]),
+-				    (ppnum_t) atop_32(segments_page[3]),
+-				    (ppnum_t) atop_32(segments_page[4]));
++				    segments_page[0],
++				    segments_page[1],
++				    segments_page[2],
++				    segments_page[3]);
+ #endif
+ 			}
+ 
+@@ -2906,22 +2924,25 @@
+ 			memset(segments_long, 0, sizeof(segments_long));
+ 			segment_long_idx = 0;
+ 		}
++		offset += segment_length;
++		address += segment_length;
++		remaining -= segment_length;
+ 	}
+ 
+ 	if (segment_page_idx != 0) {
+ 		assert(segment_long_idx == 0);
+ #if __LP64__
+ 		IOTimeStampConstant(IODBG_IOMDPA(IOMDPA_SEGMENTS_PAGE),
+-		    ((uintptr_t) atop_64(segments_page[0]) << 32) | (ppnum_t) atop_64(segments_page[1]),
+-		    ((uintptr_t) atop_64(segments_page[2]) << 32) | (ppnum_t) atop_64(segments_page[3]),
+-		    ((uintptr_t) atop_64(segments_page[4]) << 32) | (ppnum_t) atop_64(segments_page[5]),
+-		    ((uintptr_t) atop_64(segments_page[6]) << 32) | (ppnum_t) atop_64(segments_page[7]));
++		    ((uintptr_t) segments_page[0] << 32) | (ppnum_t) segments_page[1],
++		    ((uintptr_t) segments_page[2] << 32) | (ppnum_t) segments_page[3],
++		    ((uintptr_t) segments_page[4] << 32) | (ppnum_t) segments_page[5],
++		    ((uintptr_t) segments_page[6] << 32) | (ppnum_t) segments_page[7]);
+ #else
+ 		IOTimeStampConstant(IODBG_IOMDPA(IOMDPA_SEGMENTS_PAGE),
+-		    (ppnum_t) atop_32(segments_page[1]),
+-		    (ppnum_t) atop_32(segments_page[2]),
+-		    (ppnum_t) atop_32(segments_page[3]),
+-		    (ppnum_t) atop_32(segments_page[4]));
++		    segments_page[0],
++		    segments_page[1],
++		    segments_page[2],
++		    segments_page[3]);
+ #endif
+ 	} else if (segment_long_idx != 0) {
+ 		assert(segment_page_idx == 0);
+@@ -3472,24 +3493,30 @@
+ 	return getPhysicalSegment(offset, lengthOfSegment, kIOMemoryMapperNone);
+ }
+ 
++// The legacy ABI describes at most the prefix below the 32-bit DMA boundary.
++static IOPhysicalAddress
++legacyPhysicalSegment(addr64_t address, IOByteCount length, IOByteCount *lengthOfSegment)
++{
++	const addr64_t limit = UINT64_C(1) << 32;
++	if (address >= limit) {
++		address = 0;
++		length = 0;
++	} else if (length > limit - address) {
++		length = (IOByteCount)(limit - address);
++	}
++
++	if (lengthOfSegment) {
++		*lengthOfSegment = length;
++	}
++	return (IOPhysicalAddress)address;
++}
++
+ IOPhysicalAddress
+ IOGeneralMemoryDescriptor::getPhysicalSegment(IOByteCount offset, IOByteCount *lengthOfSegment)
+ {
+-	addr64_t    address = 0;
+-	IOByteCount length  = 0;
+-
+-	address = getPhysicalSegment(offset, lengthOfSegment, 0);
+-
+-	if (lengthOfSegment) {
+-		length = *lengthOfSegment;
+-	}
+-
+-	if ((address + length) > 0x100000000ULL) {
+-		panic("getPhysicalSegment() out of 32b range 0x%qx, len 0x%lx, class %s",
+-		    address, (long) length, (getMetaClass())->getClassName());
+-	}
+-
+-	return (IOPhysicalAddress) address;
++	IOByteCount length = 0;
++	const addr64_t address = getPhysicalSegment(offset, &length, 0);
++	return legacyPhysicalSegment(address, length, lengthOfSegment);
+ }
+ 
+ addr64_t
+@@ -3497,10 +3524,14 @@
+ {
+ 	IOPhysicalAddress phys32;
+ 	IOByteCount       length;
++	IOByteCount       origLen = 0;
+ 	addr64_t          phys64;
+ 	IOMapper *        mapper = NULL;
+ 
+-	phys32 = getPhysicalSegment(offset, lengthOfSegment);
++	phys32 = getPhysicalSegment(offset, &origLen);
++	if (lengthOfSegment) {
++		*lengthOfSegment = origLen;
++	}
+ 	if (!phys32) {
+ 		return 0;
+ 	}
+@@ -3510,10 +3541,7 @@
+ 	}
+ 
+ 	if (mapper) {
+-		IOByteCount origLen;
+-
+ 		phys64 = mapper->mapToPhysicalAddress(phys32);
+-		origLen = *lengthOfSegment;
+ 		length = page_size - (phys64 & (page_size - 1));
+ 		while ((length < origLen)
+ 		    && ((phys64 + length) == mapper->mapToPhysicalAddress(phys32 + length))) {
+@@ -3523,7 +3551,9 @@
+ 			length = origLen;
+ 		}
+ 
+-		*lengthOfSegment = length;
++		if (lengthOfSegment) {
++			*lengthOfSegment = length;
++		}
+ 	} else {
+ 		phys64 = (addr64_t) phys32;
+ 	}
+@@ -3534,13 +3564,17 @@
+ IOPhysicalAddress
+ IOMemoryDescriptor::getPhysicalSegment(IOByteCount offset, IOByteCount *lengthOfSegment)
+ {
+-	return (IOPhysicalAddress) getPhysicalSegment(offset, lengthOfSegment, 0);
++	IOByteCount length = 0;
++	const addr64_t address = getPhysicalSegment(offset, &length, 0);
++	return legacyPhysicalSegment(address, length, lengthOfSegment);
+ }
+ 
+ IOPhysicalAddress
+ IOGeneralMemoryDescriptor::getSourceSegment(IOByteCount offset, IOByteCount *lengthOfSegment)
+ {
+-	return (IOPhysicalAddress) getPhysicalSegment(offset, lengthOfSegment, _kIOMemorySourceSegment);
++	IOByteCount length = 0;
++	const addr64_t address = getPhysicalSegment(offset, &length, _kIOMemorySourceSegment);
++	return legacyPhysicalSegment(address, length, lengthOfSegment);
+ }
+ 
+ #pragma clang diagnostic push
+@@ -3788,19 +3822,24 @@
+ 		length = IOGeneralMemoryDescriptor::memoryReferenceGetDMAMapLength(_memRef, offset);
+ 	} else {
+ 		IOByteCount       iterate, segLen;
+-		IOPhysicalAddress sourceAddr, sourceAlign;
++		addr64_t sourceAddr, sourceAlign;
+ 
+ 		if (kIOMemoryThreadSafe & _flags) {
+ 			LOCK;
+ 		}
+ 		length = 0;
+ 		iterate = 0;
+-		while ((sourceAddr = getPhysicalSegment(iterate, &segLen, _kIOMemorySourceSegment))) {
++		while (iterate < getLength()) {
++			segLen = 0;
++			sourceAddr = getPhysicalSegment(iterate, &segLen, _kIOMemorySourceSegment);
++			if (segLen == 0) {
++				break;
++			}
+ 			sourceAlign = (sourceAddr & page_mask);
+ 			if (offset && !iterate) {
+ 				*offset = sourceAlign;
+ 			}
+-			length += round_page(sourceAddr + segLen) - trunc_page(sourceAddr);
++			length += round_page_64(sourceAddr + segLen) - trunc_page_64(sourceAddr);
+ 			iterate += segLen;
+ 		}
+ 		if (kIOMemoryThreadSafe & _flags) {
+@@ -5610,7 +5649,9 @@
+ #ifdef __LP64__
+ 	address = fMemory->getPhysicalSegment( fOffset + _offset, _length, _options );
+ #else /* !__LP64__ */
+-	address = fMemory->getPhysicalSegment( fOffset + _offset, _length );
++	IOByteCount length = 0;
++	const addr64_t physical = fMemory->getPhysicalSegment(fOffset + _offset, &length, 0);
++	address = legacyPhysicalSegment(physical, length, _length);
+ #endif /* !__LP64__ */
+ 	UNLOCK;
+ 
+diff --git a/osfmk/arm/Makefile b/osfmk/arm/Makefile
+--- a/osfmk/arm/Makefile
++++ b/osfmk/arm/Makefile
+@@ -46,6 +46,7 @@
+ 
+ # Headers installed into Kernel.framework/PrivateHeaders (internal SDK only).
+ INSTALL_KF_MD_LCL_LIST = \
++		arm_lpae.h \
+ 		dbgwrap.h \
+ 		machine_kpc.h \
+ 		monotonic.h \
+@@ -57,6 +58,7 @@
+ # TODO: consolidate INSTALL_KF_MD_LCL_LIST and EXPORT_MD_LIST? Only difference is caches_internal.h/machine_cpu.h
+ # Headers used to compile xnu
+ EXPORT_MD_LIST = \
++		arm_lpae.h \
+ 		caches_internal.h \
+ 		dbgwrap.h \
+ 		machine_cpu.h \
+diff --git a/osfmk/arm/arm_lpae_bootstrap.h b/osfmk/arm/arm_lpae_bootstrap.h
+--- a/osfmk/arm/arm_lpae_bootstrap.h
++++ b/osfmk/arm/arm_lpae_bootstrap.h
+@@ -199,7 +199,7 @@
+ static inline bool
+ arm_lpae_bootstrap_map_at_root(struct arm_lpae_bootstrap *map, uint64_t *root,
+     uint32_t virtual_base, const struct arm_lpae_phys_range *ranges, size_t range_count,
+-    uint64_t attributes)
++    uint64_t attributes, bool force_pages)
+ {
+ 	uint64_t va = virtual_base;
+ 	attributes |= ARM_LPAE_STAGE1_AF;
+@@ -219,7 +219,7 @@
+ 			uint64_t *entry = &blocks[(va >> ARM_LPAE_BLOCK_SHIFT) & (ARM_LPAE_TABLE_ENTRIES - 1)];
+ 			uint64_t span = ARM_LPAE_BLOCK_BYTES;
+ 			uint64_t type = ARM_LPAE_STAGE1_BLOCK;
+-			if (((va | pa) & (span - 1)) != 0 || length < span) {
++			if (force_pages || ((va | pa) & (span - 1)) != 0 || length < span) {
+ 				uint64_t *pages = arm_lpae_bootstrap_child(map, entry);
+ 				if (pages == NULL) {
+ 					return false;
+@@ -245,7 +245,7 @@
+     const struct arm_lpae_phys_range *ranges, size_t range_count, bool executable)
+ {
+ 	return arm_lpae_bootstrap_map_at_root(map, map->tables[0], virtual_base, ranges, range_count,
+-	           ARM_LPAE_STAGE1_INNER_SHARED | (executable ? 0 : ARM_LPAE_STAGE1_NEVER_EXECUTE));
++	           ARM_LPAE_STAGE1_INNER_SHARED | (executable ? 0 : ARM_LPAE_STAGE1_NEVER_EXECUTE), false);
+ }
+ 
+ // Leave L3 slots invalid for mappings installed after switching to this root.
+@@ -284,6 +284,7 @@
+ 	uint32_t virtual_base;
+ 	struct arm_lpae_phys_range physical;
+ 	uint64_t attributes;
++	bool force_pages;
+ };
+ 
+ struct arm_lpae_virtual_range {
+@@ -332,15 +333,15 @@
+ 		const struct arm_lpae_kernel_mapping *mapping = &mappings[index];
+ 		if (mapping->virtual_base < split ||
+ 		    !arm_lpae_bootstrap_map_at_root(map, kernel_root, mapping->virtual_base,
+-		    &mapping->physical, 1, mapping->attributes) ||
++		    &mapping->physical, 1, mapping->attributes, mapping->force_pages) ||
+ 		    !arm_lpae_bootstrap_map_at_root(map, resume_root, mapping->virtual_base,
+-		    &mapping->physical, 1, mapping->attributes)) {
++		    &mapping->physical, 1, mapping->attributes, mapping->force_pages)) {
+ 			return false;
+ 		}
+ 	}
+ 
+ 	if (!arm_lpae_bootstrap_map_at_root(map, resume_root, (uint32_t)resume_identity.base,
+-	    &resume_identity, 1, ARM_LPAE_STAGE1_INNER_SHARED | ARM_LPAE_STAGE1_AP_READ_ONLY)) {
++	    &resume_identity, 1, ARM_LPAE_STAGE1_INNER_SHARED | ARM_LPAE_STAGE1_AP_READ_ONLY, false)) {
+ 		return false;
+ 	}
+ 
+diff --git a/osfmk/arm/arm_vm_init.c b/osfmk/arm/arm_vm_init.c
+--- a/osfmk/arm/arm_vm_init.c
++++ b/osfmk/arm/arm_vm_init.c
+@@ -47,6 +47,9 @@
+ #include <arm/pmap.h>
+ #include <arm/arm_lpae_bootstrap.h>
+ #include <arm/arm_lpae_reset.h>
++#if defined(ARM32_LPAE)
++#include <arm/pmap/pmap_pt_geometry.h>
++#endif
+ #include <arm/misc_protos.h>
+ #include <arm/lowglobals.h>
+ 
+@@ -180,7 +183,7 @@
+ 		return;
+ 	}
+ 
+-	// The caller has installed runtime long-descriptor pmap and still owns the boot allocator.
++	// The boot allocator keeps the managed range list in the permanent aperture.
+ 	size_t bytes = arm_lpae_outside_memory_count * sizeof(*arm_lpae_outside_memory);
+ 	const size_t align_mask = __alignof(struct arm_lpae_phys_range) - 1;
+ 	pmap_paddr_t start = (avail_start + align_mask) & ~align_mask;
+@@ -208,6 +211,14 @@
+ 	sane_size += selected;
+ 	arm_lpae_managed_outside_memory = ranges;
+ 	arm_lpae_managed_outside_count = count;
++#if defined(ARM32_LPAE)
++	if (count != 0 && ranges[count - 1].base + ranges[count - 1].size > (UINT64_C(1) << 32)) {
++		// KMA_LOMEM serves DMA devices with a 32-bit address limit.
++		max_valid_dma_address = UINT64_C(1) << 32;
++		max_valid_low_ppnum = atop_64(max_valid_dma_address);
++		vm_lopage_needed = TRUE;
++	}
++#endif
+ }
+ 
+ void
+@@ -237,6 +248,7 @@
+ 	return pa - gPhysBase + gVirtBase;
+ }
+ 
++#if !defined(ARM32_LPAE)
+ static void
+ arm_vm_page_granular_helper(vm_offset_t start, vm_offset_t _end, vm_offset_t va,
+     int pte_prot_APX, int pte_prot_XN)
+@@ -330,6 +342,22 @@
+ 
+ 	arm_vm_page_granular_helper(start, _end, _end, pte_prot_APX, pte_prot_XN);
+ }
++
++#else
++static void
++arm_vm_page_granular_prot(vm_offset_t start, unsigned long size,
++    __unused int tte_nx, int ap, int nx, __unused int force_page_granule)
++{
++	const uint64_t end = (uint64_t)start + size;
++	const pt_entry_t protection = ARM_PTE_AP(ap) | (nx ? ARM_PTE_XMASK : 0);
++	for (uint64_t va = trunc_page(start); size != 0 && va < end; va += ARM_PGBYTES) {
++		pt_entry_t *entry = pmap_pte(kernel_pmap, (vm_offset_t)va);
++		pt_entry_t old = __atomic_load_n(entry, __ATOMIC_RELAXED);
++		__atomic_store_n(entry, (old & ~(ARM_PTE_APMASK | ARM_PTE_XMASK)) | protection,
++		    __ATOMIC_RELAXED);
++	}
++}
++#endif
+ 
+ static inline void
+ arm_vm_page_granular_RNX(vm_offset_t start, unsigned long size, int force_page_granule)
+@@ -425,6 +453,9 @@
+ 	 * Special case write protection for the mapping of ExceptionVectorsBase (EVB) at 0xFFFF0000.
+ 	 * Recall that start.s handcrafted a page table page for EVB mapping
+ 	 */
++#if defined(ARM32_LPAE)
++    arm_vm_page_granular_ROX(HIGH_EXC_VECTORS, PAGE_SIZE, TRUE);
++#else
+ 	pmap_paddr_t p = (pmap_paddr_t)(args->topOfKernelData) + (ARM_PGBYTES * 9);
+ 	pt_entry_t *ppte = (pt_entry_t *)phystokv(p);
+ 	pmap_init_pte_page(kernel_pmap, ppte, HIGH_EXC_VECTORS & ~ARM_TT_L1_PT_OFFMASK, 2, TRUE);
+@@ -435,6 +466,7 @@
+ 	ptmp = (ptmp & ~ARM_PTE_APMASK) | ARM_PTE_AP(AP_RONA);
+ 
+ 	ppte[idx] = ptmp;
++#endif
+ }
+ 
+ void
+@@ -454,6 +486,96 @@
+ 
+ 	flush_mmu_tlb();
+ }
++
++#if defined(ARM32_LPAE)
++extern char arm32_lpae_resume_page[], arm32_lpae_resume_end[];
++extern void arm32_lpae_switch(uint32_t state_pa, const struct arm_lpae_reset_state *state, void *continuation);
++extern void arm32_lpae_switch_virtual(void);
++
++static void
++arm32_lpae_bootstrap(boot_args *args)
++{
++	const vm_offset_t dynamic_start = round_page(static_memory_end);
++	const uint64_t vm_metadata = (max_mem >> PAGE_SHIFT) * sizeof(struct vm_page);
++	const uint64_t early_bytes = vm_metadata + (max_mem >> PAGE_SHIFT) * sizeof(void *) * 4 +
++		(uint64_t)args->Video.v_height * args->Video.v_rowBytes + 2 * ARM_LPAE_BLOCK_BYTES;
++	const uint64_t dynamic_end = (dynamic_start + early_bytes + ARM_LPAE_BLOCK_BYTES - 1) & ~(ARM_LPAE_BLOCK_BYTES - 1);
++	const vm_offset_t vector_page = trunc_page((vm_offset_t)&ExceptionVectorsBase);
++	const uint32_t resume_va = trunc_page((uint32_t)arm32_lpae_resume_page);
++	const uint32_t resume_pa = ml_static_vtop(resume_va);
++	const uint64_t resume_bytes = round_page((vm_offset_t)arm32_lpae_resume_end - resume_va);
++	const uint32_t switch_va = (uint32_t)arm32_lpae_switch;
++	const uint32_t switch_pa = ml_static_vtop(switch_va);
++
++	// The short root has a spare identity slot when the physical and virtual apertures are disjoint.
++	if (dynamic_end >= CPUWINDOWS_BASE ||
++		((uint64_t)resume_pa < static_memory_end && (uint64_t)resume_pa + resume_bytes > gVirtBase)) {
++		panic("LPAE resume identity overlaps the kernel aperture");
++	}
++	const struct arm_lpae_kernel_mapping mappings[] = {
++		{ gVirtBase, { gPhysBase, mem_size }, ARM_LPAE_STAGE1_INNER_SHARED, true },
++		{ HIGH_EXC_VECTORS, { ml_static_vtop(vector_page), ARM_PGBYTES },
++		ARM_LPAE_STAGE1_INNER_SHARED | ARM_LPAE_STAGE1_AP_READ_ONLY, false },
++	};
++	const struct arm_lpae_virtual_range windows[] = {
++		{ dynamic_start, (dynamic_end - dynamic_start) >> PAGE_SHIFT },
++		{ CPUWINDOWS_BASE, (CPUWINDOWS_TOP - CPUWINDOWS_BASE) >> PAGE_SHIFT },
++		{ VM_HIGH_KERNEL_WINDOW, ((uint64_t)VM_MAX_KERNEL_ADDRESS + 1 - VM_HIGH_KERNEL_WINDOW) >> PAGE_SHIFT },
++	};
++	const pmap_paddr_t table_base = round_page(avail_start);
++	const size_t tables_needed = 2 * ((mem_size + ARM_LPAE_BLOCK_BYTES - 1) / ARM_LPAE_BLOCK_BYTES + 4) +
++		(early_bytes + ARM_LPAE_BLOCK_BYTES - 1) / ARM_LPAE_BLOCK_BYTES + 16;
++	if (table_base > avail_end || tables_needed > (avail_end - table_base) / ARM_PGBYTES) {
++		panic("Insufficient aperture memory for LPAE roots");
++	}
++	struct arm_lpae_bootstrap map = {
++		.tables = (arm_lpae_table_t *)phystokv(table_base),
++		.table_phys = table_base,
++		.table_count = tables_needed,
++	};
++	struct arm_lpae_boot_roots roots;
++	const struct arm_lpae_phys_range identity = { resume_pa, resume_bytes };
++	if (!arm_lpae_bootstrap_build_roots(&map, mappings, sizeof(mappings) / sizeof(mappings[0]),
++		identity, windows, sizeof(windows) / sizeof(windows[0]), &roots)) {
++		panic("Could not build LPAE roots");
++	}
++
++	cpu_ttep = roots.kernel_ttbr1;
++	cpu_tte = (tt_entry_t *)phystokv(cpu_ttep);
++	avail_start = table_base + map.used_tables * ARM_PGBYTES;
++	pmap_bootstrap(dynamic_start);
++
++	// Register the bootstrap tables that can receive tracked mappings.
++	for (uint64_t va = dynamic_start; va < dynamic_end;) {
++		tt_entry_t *entry = pmap_tte(kernel_pmap, va);
++		pmap_init_pte_page(kernel_pmap, (pt_entry_t *)ttetokv(*entry), va, PMAP_TT_L3_LEVEL, TRUE);
++		va = (va + ARM_LPAE_BLOCK_BYTES) & ~(ARM_LPAE_BLOCK_BYTES - 1);
++	}
++	tt_entry_t *vector_table = pmap_tte(kernel_pmap, HIGH_EXC_VECTORS);
++	pmap_init_pte_page(kernel_pmap, (pt_entry_t *)ttetokv(*vector_table),
++		HIGH_EXC_VECTORS & ~(ARM_LPAE_BLOCK_BYTES - 1), PMAP_TT_L3_LEVEL, TRUE);
++
++	arm_vm_prot_init(args);
++	CleanPoC_DcacheRegion((vm_offset_t)map.tables, map.used_tables * ARM_PGBYTES);
++	arm_lpae_publish_reset_roots(roots.resume_ttbr0, roots.resume_ttbr1, roots.kernel_ttbr1);
++	thread_t thread = current_thread();
++	thread->machine.kptw_ttb = pmap_arm32_lpae_empty_ttbr0();
++	thread->machine.uptw_ttb = thread->machine.kptw_ttb;
++
++	// ARM start.s left the short root at topOfKernelData, with 1 MiB sections.
++	uint32_t *short_root = (uint32_t *)phystokv(args->topOfKernelData);
++	const unsigned short_section_shift = 20;
++	const uint32_t section_offset = (1u << short_section_shift) - 1;
++	const uint32_t short_section_rw = (1u << 16) | (1u << 10) | 2u;
++	const uint32_t identity_index = switch_pa >> short_section_shift;
++	short_root[identity_index] = (switch_pa & ~section_offset) | short_section_rw;
++	CleanPoC_DcacheRegion((vm_offset_t)&short_root[identity_index], sizeof(*short_root));
++	flush_mmu_tlb();
++	void (*switch_fn)(uint32_t, const struct arm_lpae_reset_state *, void *) = (void *)switch_pa;
++	switch_fn(ml_static_vtop((vm_offset_t)&arm_lpae_reset_roots), &arm_lpae_reset_roots, arm32_lpae_switch_virtual);
++	vm_page_kernelcache_count = (unsigned int)atop_64(end_kern - segLOWEST);
++}
++#endif
+ 
+ /* used in the chosen/memory-map node, populated by iBoot. */
+ typedef struct MemoryMapFileInfo {
+@@ -465,11 +587,13 @@
+ void
+ arm_vm_init(uint64_t memory_size, boot_args * args)
+ {
++#if !defined(ARM32_LPAE)
+ 	vm_map_address_t va, off, off_end;
+ 	tt_entry_t       *tte, *tte_limit;
+ 	pmap_paddr_t     boot_ttep;
+ 	tt_entry_t       *boot_tte;
+ 	uint32_t         mem_segments;
++#endif
+ 	kernel_section_t *sectDCONST;
+ 
+ 	/*
+@@ -492,6 +616,9 @@
+ 
+ 	static_memory_end = gVirtBase + mem_size;
+ 
++#if defined(ARM32_LPAE)
++    avail_start = args->topOfKernelData + 10 * ARM_PGBYTES;
++#else
+ 	/* Calculate the nubmer of ~256MB segments of memory */
+ 	mem_segments = (mem_size + 0x0FFFFFFF) >> 28;
+ 
+@@ -533,6 +660,7 @@
+ 
+ 	/* Skip 6 pages (four L1 + two L2 entries) */
+ 	avail_start = cpu_ttep + ARM_PGBYTES * 6;
++#endif
+ 	avail_end = gPhysBase + mem_size;
+ 
+ 	/*
+@@ -659,6 +787,10 @@
+ 	vm_kernel_slid_base = segTEXTB;
+ 	vm_kernel_slid_top = vm_kext_top;
+ 
++#if defined(ARM32_LPAE)
++	arm_lpae_enable_managed_memory(memory_size);
++	arm32_lpae_bootstrap(args);
++#else
+ 	pmap_bootstrap((gVirtBase + MEM_SIZE_MAX + 0x3FFFFF) & 0xFFC00000);
+ 
+ 	arm_vm_prot_init(args);
+@@ -703,6 +835,7 @@
+ 		thread->machine.kptw_ttb = ttbr1_val;
+ 	}
+ #endif
++#endif
+ 	avail_start = (avail_start + PAGE_MASK) & ~PAGE_MASK;
+ 
+ 	first_avail = avail_start;
+diff --git a/osfmk/arm/caches_internal.h b/osfmk/arm/caches_internal.h
+--- a/osfmk/arm/caches_internal.h
++++ b/osfmk/arm/caches_internal.h
+@@ -39,7 +39,7 @@
+ arm_physmap_span(addr64_t address)
+ {
+ 	uint64_t offset = address - gPhysBase;
+-	return offset < mem_size ? mem_size - offset : 0;
++	return offset < mem_size ? mem_size - (vm_offset_t)offset : 0;
+ }
+ #endif
+ 
+diff --git a/osfmk/arm/io_map.c b/osfmk/arm/io_map.c
+--- a/osfmk/arm/io_map.c
++++ b/osfmk/arm/io_map.c
+@@ -111,7 +111,7 @@
+ 	} else {
+ 		kmem_alloc(kernel_map, &start, span,
+ 		    KMA_NOFAIL | KMA_PAGEABLE | KMA_DATA, VM_KERN_MEMORY_IOKIT);
+-		(void) pmap_map(start, phys_addr, phys_addr + span,
++		(void) pmap_map_range64(start, phys_addr, (uint64_t)phys_addr + span,
+ 		    prot, flags);
+ 	}
+ #if KASAN
+diff --git a/osfmk/arm/machine_routines.c b/osfmk/arm/machine_routines.c
+--- a/osfmk/arm/machine_routines.c
++++ b/osfmk/arm/machine_routines.c
+@@ -35,6 +35,9 @@
+ #include <arm/cpu_data_internal.h>
+ #include <arm/machine_routines.h>
+ #include <arm/arm_lpae.h>
++#if defined(ARM32_LPAE)
++#include <arm/pmap/pmap_pt_geometry.h>
++#endif
+ #include <arm/misc_protos.h>
+ #include <arm/rtclock.h>
+ #include <arm/caches_internal.h>
+@@ -810,9 +813,11 @@
+ 	vm_prot_t new_prot)
+ {
+ 	pt_entry_t    arm_prot = 0;
++	vm_offset_t   vaddr_cur;
++#if !defined(ARM32_LPAE)
+ 	pt_entry_t    arm_block_prot = 0;
+-	vm_offset_t   vaddr_cur;
+ 	ppnum_t       ppn;
++#endif
+ 	kern_return_t result = KERN_SUCCESS;
+ 
+ 	if (vaddr < VM_MIN_KERNEL_ADDRESS) {
+@@ -828,6 +833,21 @@
+ 		panic("ml_static_protect(): attempt to inject executable mapping on %p", (void *) vaddr);
+ 	}
+ 
++#if defined(ARM32_LPAE)
++	arm_prot = ARM_PTE_AP((new_prot & VM_PROT_WRITE) ? AP_RWNA : AP_RONA);
++	arm_prot |= (new_prot & VM_PROT_EXECUTE) ? 0 : ARM_PTE_XMASK;
++	for (vaddr_cur = vaddr; vaddr_cur < ((vaddr + size) & ~ARM_PGMASK); vaddr_cur += ARM_PGBYTES) {
++		pt_entry_t *entry = pmap_pte(kernel_pmap, vaddr_cur);
++		if (entry == PT_ENTRY_NULL) {
++			continue;
++		}
++		pt_entry_t old = __atomic_load_n(entry, __ATOMIC_RELAXED);
++		if (old & ARM_TTE_VALID) {
++			__atomic_store_n(entry, (old & ~(ARM_PTE_APMASK | ARM_PTE_XMASK)) | arm_prot,
++			    __ATOMIC_RELAXED);
++		}
++	}
++#else
+ 	/* Set up the protection bits, and block bits so we can validate block mappings. */
+ 	if (new_prot & VM_PROT_WRITE) {
+ 		arm_prot |= ARM_PTE_AP(AP_RWNA);
+@@ -872,6 +892,7 @@
+ 		}
+ 	}
+ 
++#endif
+ 	if (vaddr_cur > vaddr) {
+ 		flush_mmu_tlb_region(vaddr, (vm_size_t)(vaddr_cur - vaddr));
+ 	}
+@@ -953,14 +974,14 @@
+ 	uint32_t        count, nbytes = 0;
+ 
+ 	while (size > 0) {
+-		if (!(cur_phys_src = kvtophys(virtsrc))) {
++		if (!(cur_phys_src = mmu_kvtop64(virtsrc))) {
+ 			break;
+ 		}
+-		if (!(cur_phys_dst = kvtophys(virtdst))) {
++		if (!(cur_phys_dst = mmu_kvtop64(virtdst))) {
+ 			break;
+ 		}
+-		if (!pmap_valid_address(trunc_page_64(cur_phys_dst)) ||
+-		    !pmap_valid_address(trunc_page_64(cur_phys_src))) {
++		if (!pmap_valid_page((ppnum_t)atop_64(cur_phys_dst)) ||
++		    !pmap_valid_page((ppnum_t)atop_64(cur_phys_src))) {
+ 			break;
+ 		}
+ 		count = PAGE_SIZE - (cur_phys_src & PAGE_MASK);
+@@ -1000,10 +1021,10 @@
+ 	uint32_t count;
+ 
+ 	while (size > 0) {
+-		if (!(cur_phys_src = kvtophys(virtsrc))) {
++		if (!(cur_phys_src = mmu_kvtop64(virtsrc))) {
+ 			return FALSE;
+ 		}
+-		if (!pmap_valid_address(trunc_page_64(cur_phys_src))) {
++		if (!pmap_valid_page((ppnum_t)atop_64(cur_phys_src))) {
+ 			return FALSE;
+ 		}
+ 		count = (uint32_t)(PAGE_SIZE - (cur_phys_src & PAGE_MASK));
+diff --git a/osfmk/arm/model_dep.c b/osfmk/arm/model_dep.c
+--- a/osfmk/arm/model_dep.c
++++ b/osfmk/arm/model_dep.c
+@@ -221,13 +221,13 @@
+ 		}
+ 		if (ppn != (ppnum_t)NULL) {
+ 			if (is_64_bit) {
+-				lr = ml_phys_read_double_64(((((vm_offset_t)ppn) << PAGE_SHIFT)) | ((fp + FP_LR_OFFSET64) & PAGE_MASK));
++				lr = ml_phys_read_double_64(ptoa_64(ppn) | ((fp + FP_LR_OFFSET64) & PAGE_MASK));
+ #if defined(HAS_APPLE_PAC)
+ 				/* return addresses on stack will be signed by arm64e ABI */
+ 				lr = (addr64_t) ptrauth_strip((void *)lr, ptrauth_key_return_address);
+ #endif
+ 			} else {
+-				lr = ml_phys_read_word(((((vm_offset_t)ppn) << PAGE_SHIFT)) | ((fp + FP_LR_OFFSET) & PAGE_MASK));
++				lr = ml_phys_read_word_64(ptoa_64(ppn) | ((fp + FP_LR_OFFSET) & PAGE_MASK));
+ 			}
+ 		} else {
+ 			if (is_64_bit) {
+@@ -243,9 +243,9 @@
+ 		}
+ 		if (ppn != (ppnum_t)NULL) {
+ 			if (is_64_bit) {
+-				fp = ml_phys_read_double_64(((((vm_offset_t)ppn) << PAGE_SHIFT)) | (fp & PAGE_MASK));
++				fp = ml_phys_read_double_64(ptoa_64(ppn) | (fp & PAGE_MASK));
+ 			} else {
+-				fp = ml_phys_read_word(((((vm_offset_t)ppn) << PAGE_SHIFT)) | (fp & PAGE_MASK));
++				fp = ml_phys_read_word_64(ptoa_64(ppn) | (fp & PAGE_MASK));
+ 			}
+ 		} else {
+ 			if (is_64_bit) {
+diff --git a/osfmk/arm/pmap/pmap_data.c b/osfmk/arm/pmap/pmap_data.c
+--- a/osfmk/arm/pmap/pmap_data.c
++++ b/osfmk/arm/pmap/pmap_data.c
+@@ -656,8 +656,12 @@
+ 	 */
+ 	avail_start = round_page(avail_start + pv_head_size);
+ 
++	const uint64_t ptd_end = round_page_64((uint64_t)avail_start + ptd_root_table_size);
++	if (ptd_end > avail_end) {
++		panic("Insufficient boot memory for pmap metadata");
++	}
+ 	pt_desc_t *ptd_root_table = (pt_desc_t *)phystokv(avail_start);
+-	avail_start = round_page(avail_start + ptd_root_table_size);
++	avail_start = (pmap_paddr_t)ptd_end;
+ 
+ 	memset((char *)phystokv(pmap_struct_start), 0, avail_start - pmap_struct_start);
+ 
+diff --git a/osfmk/arm/pmap/pmap_data.h b/osfmk/arm/pmap/pmap_data.h
+--- a/osfmk/arm/pmap/pmap_data.h
++++ b/osfmk/arm/pmap/pmap_data.h
+@@ -828,7 +828,7 @@
+  * pv_head_table entry (per VM page), so on some systems, one PTD might have to
+  * keep track of up to four different page tables.
+  */
+-#if (__ARM_VMSA__ == 7)
++#if (__ARM_VMSA__ == 7) || defined(ARM32_LPAE)
+ 
+ #define PT_INDEX_MAX 1
+ 
+diff --git a/osfmk/arm/pmap/pmap_pt_geometry.h b/osfmk/arm/pmap/pmap_pt_geometry.h
+--- a/osfmk/arm/pmap/pmap_pt_geometry.h
++++ b/osfmk/arm/pmap/pmap_pt_geometry.h
+@@ -79,7 +79,7 @@
+ 	void (*free_id)(pmap_t pmap);
+ 	void (*flush_tlb_region_async)(vm_offset_t va, size_t length, pmap_t pmap, bool last_level_only);
+ 	void (*flush_tlb_async)(pmap_t pmap);
+-	pt_entry_t (*wimg_to_pte)(unsigned int wimg, pmap_paddr_t pa);
++	pt_entry_t (*wimg_to_pte)(unsigned int wimg, uint64_t pa);
+ };
+ 
+ /**
+@@ -111,8 +111,8 @@
+ 	const uintptr_t ap_rw;
+ 	const uintptr_t ap_rona;
+ 	const uintptr_t ap_rwna;
+-	const uintptr_t ap_xn;
+-	const uintptr_t ap_x;
++	const uint64_t ap_xn;
++	const uint64_t ap_x;
+ 
+ 	/* The page table level at which the hierarchy begins. */
+ 	const unsigned int pta_root_level;
+@@ -461,7 +461,7 @@
+  * Return the mask of the page table entry bits required to set both the
+  * privileged and unprivileged execute never bits.
+  */
+-static inline uintptr_t
++static inline uint64_t
+ pt_attr_leaf_xn(const pt_attr_t * const pt_attr)
+ {
+ 	return pt_attr->ap_xn;
+@@ -471,7 +471,7 @@
+  * Return the mask of the page table entry bits required to set just the
+  * privileged execute never bit.
+  */
+-static inline uintptr_t
++static inline uint64_t
+ pt_attr_leaf_x(const pt_attr_t * const pt_attr)
+ {
+ 	return pt_attr->ap_x;
+@@ -594,13 +594,13 @@
+ 	return ARM_PTE_AP(AP_RWNA);
+ }
+ 
+-static inline uintptr_t
++static inline uint64_t
+ pt_attr_leaf_xn(__unused const pt_attr_t * const pt_attr)
+ {
+ 	return ARM_PTE_NX;
+ }
+ 
+-static inline uintptr_t
++static inline uint64_t
+ pt_attr_leaf_x(__unused const pt_attr_t * const pt_attr)
+ {
+ 	return ARM_PTE_PNX;
+@@ -754,7 +754,7 @@
+ 		return PT_ENTRY_NULL;
+ 	}
+ 
+-	tte = *ttep;
++	tte = __atomic_load_n(ttep, __ATOMIC_RELAXED);
+ 
+ #if MACH_ASSERT
+ 	if ((tte & ARM_TTE_TYPE_MASK) == ARM_TTE_TYPE_BLOCK) {
+@@ -839,7 +839,7 @@
+ 			break;
+ 		}
+ 
+-		tte = *ttep;
++		tte = __atomic_load_n(ttep, __ATOMIC_RELAXED);
+ 
+ #if MACH_ASSERT
+ 		if ((tte & (ARM_TTE_TYPE_MASK | ARM_TTE_VALID)) == (ARM_TTE_TYPE_BLOCK | ARM_TTE_VALID)) {
+@@ -851,7 +851,7 @@
+ 			return TT_ENTRY_NULL;
+ 		}
+ 
+-		table_ttep = (tt_entry_t*)phystokv(tte & ARM_TTE_TABLE_MASK);
++		table_ttep = (tt_entry_t *)ttetokv(tte);
+ 	}
+ 
+ 	return ttep;
+diff --git a/osfmk/arm/pmap.c b/osfmk/arm/pmap.c
+--- a/osfmk/arm/pmap.c
++++ b/osfmk/arm/pmap.c
+@@ -81,7 +81,7 @@
+ #include <arm/pmap/pmap_internal.h>
+ #include <arm/trap.h>
+ 
+-#if     (__ARM_VMSA__ > 7)
++#if defined(__arm64__)
+ #include <arm64/proc_reg.h>
+ #include <pexpert/arm64/boot.h>
+ #if defined(KERNEL_INTEGRITY_KTRR) || defined(KERNEL_INTEGRITY_CTRR)
+@@ -113,7 +113,9 @@
+ #endif
+ #define PMAP_ROOT_ALLOC_SIZE (((ARM_TT_L1_INDEX_MASK >> ARM_TT_L1_SHIFT) + 1) * sizeof(tt_entry_t))
+ #else
+-#if (__ARM_VMSA__ <= 7)
++#if defined(ARM32_LPAE)
++#define PMAP_ROOT_ALLOC_SIZE (2 * sizeof(tt_entry_t))
++#elif (__ARM_VMSA__ <= 7)
+ #define PMAP_ROOT_ALLOC_SIZE (ARM_PGBYTES * 2)
+ #else
+ #define PMAP_ROOT_ALLOC_SIZE (ARM_PGBYTES)
+@@ -126,7 +128,7 @@
+ static void free_asid(pmap_t pmap);
+ static void flush_mmu_tlb_region_asid_async(vm_offset_t va, size_t length, pmap_t pmap, bool last_level_only);
+ static void flush_mmu_tlb_full_asid_async(pmap_t pmap);
+-static pt_entry_t wimg_to_pte(unsigned int wimg, pmap_paddr_t pa);
++static pt_entry_t wimg_to_pte(unsigned int wimg, uint64_t pa);
+ #if defined(__arm__) && defined(ARM_CORTEX_A53)
+ static uint64_t *pmap_lpae_kernel_leaf(vm_offset_t va, uint32_t ttbcr);
+ static uint64_t pmap_lpae_memory_attributes(unsigned int wimg);
+@@ -141,7 +143,32 @@
+ 	.wimg_to_pte = wimg_to_pte,
+ };
+ 
+-#if (__ARM_VMSA__ > 7)
++#if defined(ARM32_LPAE)
++static const struct page_table_level_info arm32_lpae_levels[] = {
++    [1] = { ARM_TT_L1_SIZE, ARM_TT_L1_OFFMASK, ARM_TT_L1_SHIFT, ARM_TT_L1_INDEX_MASK,
++            ARM_TTE_VALID, ARM_TTE_TYPE_MASK, ARM_TTE_TYPE_BLOCK },
++    [2] = { ARM_TT_L2_SIZE, ARM_TT_L2_OFFMASK, ARM_TT_L2_SHIFT, ARM_TT_L2_INDEX_MASK,
++            ARM_TTE_VALID, ARM_TTE_TYPE_MASK, ARM_TTE_TYPE_BLOCK },
++    [3] = { ARM_TT_L3_SIZE, ARM_TT_L3_OFFMASK, ARM_TT_L3_SHIFT, ARM_TT_L3_INDEX_MASK,
++            ARM_TTE_VALID, ARM_TTE_TYPE_MASK, ARM_TTE_TYPE_L3BLOCK },
++};
++static const struct page_table_attr arm32_lpae_attr = {
++    .pta_level_info = arm32_lpae_levels,
++    .pta_ops = &native_pt_ops,
++    .ap_ro = ARM_PTE_AP(AP_RORO),
++    .ap_rw = ARM_PTE_AP(AP_RWRW),
++    .ap_rona = ARM_PTE_AP(AP_RONA),
++    .ap_rwna = ARM_PTE_AP(AP_RWNA),
++    .ap_xn = ARM_PTE_XMASK,
++    .ap_x = ARM_PTE_PNX,
++    .pta_root_level = PMAP_TT_L1_LEVEL,
++    .pta_commpage_level = PMAP_TT_L2_LEVEL,
++    .pta_max_level = PMAP_TT_L3_LEVEL,
++    .pta_page_size = ARM_PGBYTES,
++    .pta_page_shift = ARM_PGSHIFT,
++};
++const struct page_table_attr * const native_pt_attr = &arm32_lpae_attr;
++#elif (__ARM_VMSA__ > 7)
+ const struct page_table_level_info pmap_table_level_info_16k[] =
+ {
+ 	[0] = {
+@@ -365,7 +392,7 @@
+ 
+ 
+ /* Virtual memory region for early allocation */
+-#if     (__ARM_VMSA__ == 7)
++#if defined(__arm__)
+ #define VREGION1_HIGH_WINDOW    (0)
+ #else
+ #define VREGION1_HIGH_WINDOW    (PE_EARLY_BOOT_VA)
+@@ -391,7 +418,7 @@
+ vm_address_t MARK_AS_PMAP_DATA image4_slab = 0;
+ vm_address_t MARK_AS_PMAP_DATA image4_late_slab = 0;
+ 
+-#if (__ARM_VMSA__ > 7)
++#if defined(__arm64__)
+ /* The number of address bits one TTBR can cover. */
+ #define PGTABLE_ADDR_BITS (64ULL - T0SZ_BOOT)
+ 
+@@ -422,7 +449,7 @@
+ 
+ typedef struct tt_free_entry {
+ 	struct tt_free_entry    *next;
+-} tt_free_entry_t;
++} tt_free_entry_t __attribute__((aligned(__alignof__(tt_entry_t))));
+ 
+ #define TT_FREE_ENTRY_NULL      ((tt_free_entry_t *) 0)
+ 
+@@ -531,7 +558,7 @@
+ static uint64_t asid_plru_gencount MARK_AS_PMAP_DATA = 0;
+ 
+ 
+-#if (__ARM_VMSA__ > 7)
++#if defined(__arm64__)
+ #if __ARM_MIXED_PAGE_SIZE__
+ SECURITY_READ_ONLY_LATE(pmap_t) sharedpage_pmap_4k;
+ #endif
+@@ -558,11 +585,19 @@
+ static inline void
+ pte_set_wired(pmap_t pmap, pt_entry_t *ptep, boolean_t wired)
+ {
++#if defined(ARM32_LPAE)
++	if (wired) {
++		__atomic_fetch_or(ptep, ARM_PTE_WIRED, __ATOMIC_RELAXED);
++	} else {
++		__atomic_fetch_and(ptep, ~ARM_PTE_WIRED, __ATOMIC_RELAXED);
++	}
++#else
+ 	if (wired) {
+ 		*ptep |= ARM_PTE_WIRED;
+ 	} else {
+ 		*ptep &= ~ARM_PTE_WIRED;
+ 	}
++#endif
+ 	/*
+ 	 * Do not track wired page count for kernel pagetable pages.  Kernel mappings are
+ 	 * not guaranteed to have PTDs in the first place, and kernel pagetable pages are
+@@ -631,6 +666,9 @@
+ static void
+ write_pte_fast(pt_entry_t *ptep, pt_entry_t pte)
+ {
++#if defined(ARM32_LPAE)
++	__atomic_store_n(ptep, pte, __ATOMIC_RELAXED);
++#else
+ 	/**
+ 	 * The PAGE_SHIFT (and in turn, the PAGE_RATIO) can be a variable on some
+ 	 * systems, which is why it's checked at runtime instead of compile time.
+@@ -663,6 +701,7 @@
+ 		*ptep = pte;
+ 	}
+ 	__unreachable_ok_pop
++#endif
+ }
+ 
+ /**
+@@ -811,7 +850,7 @@
+ 
+ #define PMAP_TT_DEALLOCATE_NOBLOCK      0x1
+ 
+-#if     (__ARM_VMSA__ > 7)
++#if defined(__arm64__)
+ 
+ static void pmap_unmap_sharedpage(
+ 	pmap_t pmap);
+@@ -921,7 +960,7 @@
+ 	kern_return_t,
+ 	pmap_enter_options, (pmap_t pmap,
+ 	vm_map_address_t v,
+-	pmap_paddr_t pa,
++	uint64_t pa,
+ 	vm_prot_t prot,
+ 	vm_prot_t fault_type,
+ 	unsigned int flags,
+@@ -933,7 +972,7 @@
+ 	pmap_find_pa, (pmap_t pmap,
+ 	addr64_t va), PMAP_FIND_PA_INDEX);
+ 
+-#if (__ARM_VMSA__ > 7)
++#if defined(__arm64__)
+ PMAP_SUPPORT_PROTOTYPES(
+ 	kern_return_t,
+ 	pmap_insert_sharedpage, (pmap_t pmap), PMAP_INSERT_SHAREDPAGE_INDEX);
+@@ -1178,7 +1217,7 @@
+ 	PMAP_TEST_TEXT_CORRUPTION_INDEX);
+ #endif /* DEVELOPMENT || DEBUG */
+ 
+-#if     (__ARM_VMSA__ > 7)
++#if defined(__arm64__)
+ /*
+  * The low global vector page is mapped at a fixed alias.
+  * Since the page size is 16k for H8 and newer we map the globals to a 16k
+@@ -1674,19 +1713,30 @@
+ 	vm_prot_t prot,
+ 	unsigned int flags)
+ {
++	return pmap_map_range64(virt, start, end, prot, flags);
++}
++
++vm_map_address_t
++pmap_map_range64(
++	vm_map_address_t virt,
++	uint64_t start,
++	uint64_t end,
++	vm_prot_t prot,
++	unsigned int flags)
++{
+ 	kern_return_t   kr;
+ 	vm_size_t       ps;
+ 
+ 	ps = PAGE_SIZE;
+ 	while (start < end) {
+-		kr = pmap_enter(kernel_pmap, virt, (ppnum_t)atop(start),
++		kr = pmap_enter(kernel_pmap, virt, (ppnum_t)atop_64(start),
+ 		    prot, VM_PROT_NONE, flags, FALSE);
+ 
+ 		if (kr != KERN_SUCCESS) {
+ 			panic("%s: failed pmap_enter, "
+-			    "virt=%p, start_addr=%p, end_addr=%p, prot=%#x, flags=%#x",
++			    "virt=%p, start_addr=%#llx, end_addr=%#llx, prot=%#x, flags=%#x",
+ 			    __FUNCTION__,
+-			    (void *) virt, (void *) start, (void *) end, prot, flags);
++			    (void *)virt, (unsigned long long)start, (unsigned long long)end, prot, flags);
+ 		}
+ 
+ 		virt += ps;
+@@ -1874,7 +1924,7 @@
+ 	vm_prot_t prot)
+ {
+ 	pt_entry_t              *ptep, pte;
+-#if (__ARM_VMSA__ == 7)
++#if defined(__arm__)
+ 	vm_map_address_t        va_start = VM_HIGH_KERNEL_WINDOW;
+ 	vm_map_address_t        va_max = VM_MAX_KERNEL_ADDRESS;
+ #else
+@@ -2166,7 +2216,7 @@
+ #endif /* HAS_APPLE_PAC */
+ 	kernel_pmap->tte = cpu_tte;
+ 	kernel_pmap->ttep = cpu_ttep;
+-#if (__ARM_VMSA__ > 7)
++#if defined(__arm64__)
+ 	kernel_pmap->min = UINT64_MAX - (1ULL << (64 - T1SZ_BOOT)) + 1;
+ #else
+ 	kernel_pmap->min = VM_MIN_KERNEL_AND_KEXT_ADDRESS;
+@@ -2230,8 +2280,12 @@
+ 
+ 	const pmap_paddr_t pmap_struct_start = avail_start;
+ 
++	const uint64_t asid_end = round_page_64((uint64_t)avail_start + asid_table_size);
++	if (asid_end > avail_end) {
++		panic("Insufficient boot memory for pmap ASIDs");
++	}
+ 	asid_bitmap = (bitmap_t*)phystokv(avail_start);
+-	avail_start = round_page(avail_start + asid_table_size);
++	avail_start = (pmap_paddr_t)asid_end;
+ 
+ 	memset((char *)phystokv(pmap_struct_start), 0, avail_start - pmap_struct_start);
+ 
+@@ -2493,7 +2547,7 @@
+ 		 * TTEs and PTEs in their own pages allows us to lock down those pages,
+ 		 * while allowing the rest of the kernel address range to be remapped.
+ 		 */
+-#if     (__ARM_VMSA__ > 7)
++#if defined(__arm64__)
+ 		*startp = LOW_GLOBAL_BASE_ADDRESS & ~ARM_TT_L2_OFFMASK;
+ #else
+ #error Unsupported configuration
+@@ -2516,7 +2570,7 @@
+ #else /* !(defined(KERNEL_INTEGRITY_KTRR) || defined(KERNEL_INTEGRITY_CTRR)) */
+ #if defined(ARM_LARGE_MEMORY)
+ 	/* For large memory systems with no KTRR/CTRR such as virtual machines */
+-#if     (__ARM_VMSA__ > 7)
++#if defined(__arm64__)
+ 	*startp = LOW_GLOBAL_BASE_ADDRESS & ~ARM_TT_L2_OFFMASK;
+ #else
+ #error Unsupported configuration
+@@ -2526,13 +2580,13 @@
+ 		ret = TRUE;
+ 	}
+ #else /* !defined(ARM_LARGE_MEMORY) */
+-#if     (__ARM_VMSA__ > 7)
++#if defined(__arm64__)
+ 	unsigned long low_global_vr_mask = 0;
+ 	vm_map_size_t low_global_vr_size = 0;
+ #endif
+ 
+ 	if (region_select == 0) {
+-#if     (__ARM_VMSA__ == 7)
++#if defined(__arm__)
+ 		*startp = gVirtBase & 0xFFC00000;
+ 		*size = ((virtual_space_start - (gVirtBase & 0xFFC00000)) + ~0xFFC00000) & 0xFFC00000;
+ #else
+@@ -2552,7 +2606,7 @@
+ 		*size = VREGION1_SIZE;
+ 		ret = TRUE;
+ 	}
+-#if     (__ARM_VMSA__ > 7)
++#if defined(__arm64__)
+ 	/* We need to reserve a range that is at least the size of an L2 block mapping for the low globals */
+ 	if (!TEST_PAGE_SIZE_4K) {
+ 		low_global_vr_mask = 0xFFFFFFFFFE000000;
+@@ -3420,7 +3474,7 @@
+ 		}
+ 	}
+ #endif
+-#if (__ARM_VMSA__ > 7)
++#if defined(__arm64__)
+ 	pmap_unmap_sharedpage(pmap);
+ #endif /* (__ARM_VMSA__ > 7) */
+ 
+@@ -3841,38 +3895,30 @@
+ 	}
+ 
+ 	if (pt_acc_cnt == 0) {
+-		tt_free_entry_t *tt_free_list = (tt_free_entry_t *)&pmap->tt_entry_free;
+-		unsigned pt_free_entry_cnt = 1;
+-
+-		while (pt_free_entry_cnt < max_pt_index && tt_free_list) {
+-			tt_free_entry_t *tt_free_list_next;
+-
+-			tt_free_list_next = tt_free_list->next;
+-			if ((((vm_offset_t)tt_free_list_next) - ((vm_offset_t)ttp & ~PAGE_MASK)) < PAGE_SIZE) {
+-				pt_free_entry_cnt++;
++		vm_offset_t base = (vm_offset_t)ttp & ~PAGE_MASK;
++		unsigned int free_count = 1;
++		tt_free_entry_t *head = (tt_free_entry_t *)pmap->tt_entry_free;
++
++		for (tt_free_entry_t *entry = head; free_count < max_pt_index && entry != NULL;
++		    entry = entry->next) {
++			if ((vm_offset_t)entry - base < PAGE_SIZE) {
++				free_count++;
+ 			}
+-			tt_free_list = tt_free_list_next;
+-		}
+-		if (pt_free_entry_cnt == max_pt_index) {
+-			tt_free_entry_t *tt_free_list_cur;
+-
+-			free_page = (vm_offset_t)ttp & ~PAGE_MASK;
+-			tt_free_list = (tt_free_entry_t *)&pmap->tt_entry_free;
+-			tt_free_list_cur = (tt_free_entry_t *)&pmap->tt_entry_free;
+-
+-			while (tt_free_list_cur) {
+-				tt_free_entry_t *tt_free_list_next;
+-
+-				tt_free_list_next = tt_free_list_cur->next;
+-				if ((((vm_offset_t)tt_free_list_next) - free_page) < PAGE_SIZE) {
+-					tt_free_list->next = tt_free_list_next->next;
++		}
++		if (free_count == max_pt_index) {
++			free_page = base;
++			tt_free_entry_t **link = &head;
++			while (*link != NULL) {
++				tt_free_entry_t *entry = *link;
++				if ((vm_offset_t)entry - base < PAGE_SIZE) {
++					*link = entry->next;
+ 				} else {
+-					tt_free_list = tt_free_list_next;
++					link = &entry->next;
+ 				}
+-				tt_free_list_cur = tt_free_list_next;
+ 			}
++			pmap->tt_entry_free = (tt_entry_t *)head;
+ 		} else {
+-			((tt_free_entry_t *)ttp)->next = (tt_free_entry_t *)pmap->tt_entry_free;
++			((tt_free_entry_t *)ttp)->next = head;
+ 			pmap->tt_entry_free = ttp;
+ 		}
+ 	} else {
+@@ -3941,7 +3987,7 @@
+ 		FLUSH_PTE_STRONG();
+ 	}
+ #else
+-	*ttep = (tt_entry_t) 0;
++	__atomic_store_n(ttep, ARM_TTE_EMPTY, __ATOMIC_RELAXED);
+ 	FLUSH_PTE_STRONG();
+ #endif /* (__ARM_VMSA__ == 7) */
+ 	// If given a VA range, we're being asked to flush the TLB before the table in ttep is freed.
+@@ -4121,7 +4167,7 @@
+ 	tt_entry_t *ttep,
+ 	unsigned int level)
+ {
+-	pmap_paddr_t pa;
++	uint64_t pa;
+ 	tt_entry_t tte;
+ 
+ 	pmap_assert_locked(pmap, PMAP_LOCK_EXCLUSIVE);
+@@ -4192,10 +4238,15 @@
+ {
+ #if __ARM_PTE_PHYSMAP__
+ 	pvh_assert_locked(pai);
+-	vm_offset_t kva = phystokv(vm_first_phys + (pmap_paddr_t)ptoa(pai));
++#if defined(ARM32_LPAE)
++	if (pai >= atop_64(vm_last_phys - vm_first_phys)) {
++		return;
++	}
++#endif
++	vm_offset_t kva = phystokv(vm_first_phys + (pmap_paddr_t)ptoa_64(pai));
+ 	pt_entry_t *pte_p = pmap_pte(kernel_pmap, kva);
+ 
+-	pt_entry_t tmplate = *pte_p;
++	pt_entry_t tmplate = __atomic_load_n(pte_p, __ATOMIC_RELAXED);
+ 	if ((tmplate & ARM_PTE_APMASK) == ARM_PTE_AP(ap)) {
+ 		return;
+ 	}
+@@ -4231,7 +4282,7 @@
+ 	int             num_removed, num_unwired;
+ 	int             num_pte_changed;
+ 	unsigned int    pai = 0;
+-	pmap_paddr_t    pa;
++	uint64_t    pa;
+ 	int             num_external, num_internal, num_reusable;
+ 	int             num_alt_internal;
+ 	uint64_t        num_compressed, num_alt_compressed;
+@@ -4318,7 +4369,7 @@
+ 			pa = pte_to_pa(spte);
+ 			if (!pa_valid(pa)) {
+ #if XNU_MONITOR
+-				unsigned int cacheattr = pmap_cache_attributes((ppnum_t)atop(pa));
++				unsigned int cacheattr = pmap_cache_attributes((ppnum_t)atop_64(pa));
+ #endif
+ #if XNU_MONITOR
+ 				if (__improbable((cacheattr & PP_ATTR_MONITOR) &&
+@@ -4470,6 +4521,12 @@
+ 	pmap_remove_options(pmap, start, end, PMAP_OPTIONS_REMOVE);
+ }
+ 
++static inline uint64_t
++pmap_twig_remaining(const pt_attr_t *pt_attr, vm_map_address_t start)
++{
++	return pt_attr_twig_size(pt_attr) - (start & pt_attr_twig_offmask(pt_attr));
++}
++
+ MARK_AS_PMAP_TEXT vm_map_address_t
+ pmap_remove_options_internal(
+ 	pmap_t pmap,
+@@ -4582,12 +4639,7 @@
+ 	 */
+ 	va = start;
+ 	while (va < end) {
+-		vm_map_address_t l;
+-
+-		l = ((va + pt_attr_twig_size(pt_attr)) & ~pt_attr_twig_offmask(pt_attr));
+-		if (l > end) {
+-			l = end;
+-		}
++		vm_map_address_t l = va + (vm_map_address_t)MIN(end - va, pmap_twig_remaining(pt_attr, va));
+ 
+ #if XNU_MONITOR
+ 		va = pmap_remove_options_ppl(pmap, va, l, options);
+@@ -4670,7 +4722,7 @@
+ static void
+ pmap_flush_core_tlb_asid_async(pmap_t pmap)
+ {
+-#if (__ARM_VMSA__ == 7)
++#if defined(__arm__)
+ 	flush_core_tlb_asid_async(pmap->hw_asid);
+ #else
+ 	flush_core_tlb_asid_async(((uint64_t) pmap->hw_asid) << TLBI_ASID_SHIFT);
+@@ -4680,7 +4732,7 @@
+ static inline bool
+ pmap_user_ttb_is_clear(void)
+ {
+-#if (__ARM_VMSA__ > 7)
++#if defined(__arm64__)
+ 	return get_mmu_ttb() == (invalid_ttep & TTBR_BADDR_MASK);
+ #else
+ 	if (arm_lpae_ttbcr() & ARM_LPAE_TTBCR_EAE) {
+@@ -4712,7 +4764,7 @@
+ #endif
+ 
+ 	pmap_t                    last_nested_pmap = cpu_data_ptr->cpu_nested_pmap;
+-#if (__ARM_VMSA__ > 7)
++#if defined(__arm64__)
+ 	__unused const pt_attr_t *last_nested_pmap_attr = cpu_data_ptr->cpu_nested_pmap_attr;
+ 	__unused vm_map_address_t last_nested_region_addr = cpu_data_ptr->cpu_nested_region_addr;
+ 	__unused vm_map_offset_t  last_nested_region_size = cpu_data_ptr->cpu_nested_region_size;
+@@ -4854,7 +4906,7 @@
+ 	unsigned int options,
+ 	pmap_tlb_flush_range_t *flush_range)
+ {
+-	pmap_paddr_t    phys = ptoa(ppnum);
++	uint64_t    phys = ptoa_64(ppnum);
+ 	pv_entry_t    **pv_h;
+ 	pv_entry_t     *pve_p, *orig_pve_p;
+ 	pv_entry_t     *pveh_p;
+@@ -4988,7 +5040,7 @@
+ 		const pmap_t pmap = ptdp->pmap;
+ 		const vm_map_address_t va = ptd_get_va(ptdp, pte_p);
+ 
+-		if (__improbable((pmap == NULL) || (atop(pte_to_pa(*pte_p)) != ppnum))) {
++		if (__improbable((pmap == NULL) || (atop_64(pte_to_pa(*pte_p)) != ppnum))) {
+ #if MACH_ASSERT
+ 			if ((pmap != NULL) && (pve_p != PV_ENTRY_NULL) && (kern_feature_override(KF_PMAPV_OVRD) == FALSE)) {
+ 				/* Temporarily set PTEP to NULL so that the logic below doesn't pick it up as duplicate. */
+@@ -5038,7 +5090,7 @@
+ 				}
+ 			}
+ 
+-			assertf(atop(pte_to_pa(spte)) == ppnum, "unexpected value 0x%llx for pte %p mapping ppnum 0x%x",
++			assertf(atop_64(pte_to_pa(spte)) == ppnum, "unexpected value 0x%llx for pte %p mapping ppnum 0x%x",
+ 			    (uint64_t)spte, pte_p, ppnum);
+ 
+ 			if (compress && is_internal && (pmap != kernel_pmap)) {
+@@ -5374,7 +5426,7 @@
+ 	unsigned int options,
+ 	void *arg)
+ {
+-	pmap_paddr_t    phys = ptoa(ppnum);
++	uint64_t    phys = ptoa_64(ppnum);
+ 
+ 	assert(ppnum != vm_page_fictitious_addr);
+ 
+@@ -5463,7 +5515,7 @@
+ 	pt_entry_t      *bpte_p, *epte_p;
+ 	pt_entry_t      *pte_p;
+ 	boolean_t        set_NX = TRUE;
+-#if (__ARM_VMSA__ > 7)
++#if defined(__arm64__)
+ 	boolean_t        set_XO = FALSE;
+ #endif
+ 	boolean_t        should_have_removed = FALSE;
+@@ -5474,7 +5526,7 @@
+ 
+ 	const pt_attr_t *const pt_attr = pmap_get_pt_attr(pmap);
+ 
+-	if (__improbable((end < start) || (end > ((start + pt_attr_twig_size(pt_attr)) & ~pt_attr_twig_offmask(pt_attr))))) {
++	if (__improbable((end < start) || (end - start > pmap_twig_remaining(pt_attr, start)))) {
+ 		panic("%s: invalid address range %p, %p", __func__, (void*)start, (void*)end);
+ 	}
+ 
+@@ -5488,7 +5540,7 @@
+ 	{
+ 		/* Determine the new protection. */
+ 		switch (prot) {
+-#if (__ARM_VMSA__ > 7)
++#if defined(__arm64__)
+ 		case VM_PROT_EXECUTE:
+ 			set_XO = TRUE;
+ 			OS_FALLTHROUGH;
+@@ -5549,14 +5601,14 @@
+ 			boolean_t  force_write = FALSE;
+ #endif
+ 
+-			spte = *((volatile pt_entry_t*)pte_p);
++			spte = __atomic_load_n(pte_p, __ATOMIC_RELAXED);
+ 
+ 			if ((spte == ARM_PTE_TYPE_FAULT) ||
+ 			    ARM_PTE_IS_COMPRESSED(spte, pte_p)) {
+ 				continue;
+ 			}
+ 
+-			pmap_paddr_t    pa;
++			uint64_t    pa;
+ 			unsigned int    pai = 0;
+ 			boolean_t       managed = FALSE;
+ 
+@@ -5573,7 +5625,7 @@
+ 				}
+ 				pai = pa_index(pa);
+ 				pvh_lock(pai);
+-				spte = *((volatile pt_entry_t*)pte_p);
++				spte = __atomic_load_n(pte_p, __ATOMIC_RELAXED);
+ 				pa = pte_to_pa(spte);
+ 				if (pai == pa_index(pa)) {
+ 					managed = TRUE;
+@@ -5625,7 +5677,7 @@
+ 			if (set_NX) {
+ 				tmplate |= pt_attr_leaf_xn(pt_attr);
+ 			} else {
+-#if     (__ARM_VMSA__ > 7)
++#if defined(__arm64__)
+ 				if (pmap == kernel_pmap) {
+ 					/* do NOT clear "PNX"! */
+ 					tmplate |= ARM_PTE_NX;
+@@ -5758,11 +5810,7 @@
+ 	beg = b;
+ 
+ 	while (beg < e) {
+-		l = ((beg + pt_attr_twig_size(pt_attr)) & ~pt_attr_twig_offmask(pt_attr));
+-
+-		if (l > e) {
+-			l = e;
+-		}
++		l = beg + (vm_map_address_t)MIN(e - beg, pmap_twig_remaining(pt_attr, beg));
+ 
+ #if XNU_MONITOR
+ 		beg = pmap_protect_options_ppl(pmap, beg, l, prot, options, args);
+@@ -5778,13 +5826,11 @@
+ kern_return_t
+ pmap_arm32_mapping_range_supported(uint64_t pa, uint64_t length)
+ {
+-#if defined(ARM_CORTEX_A53)
+-	// Ordinary pmap operations still use short descriptors.
+-	if (arm_lpae_ttbcr() & ARM_LPAE_TTBCR_EAE) {
+-		return KERN_NOT_SUPPORTED;
+-	}
+-#endif
++#if defined(ARM32_LPAE)
++	const uint64_t limit = ARM_LPAE_OUTPUT_MASK + ARM_LPAE_PAGE_BYTES;
++#else
+ 	const uint64_t limit = UINT64_C(1) << 32;
++#endif
+ 	if (pa >= limit || length > limit - pa) {
+ 		return KERN_INVALID_ADDRESS;
+ 	}
+@@ -5952,7 +5998,23 @@
+ 			success = true;
+ 		}
+ 	} else {
++#if defined(ARM32_LPAE)
++		const pt_entry_t bbm_mask = ARM_PTE_ATTRINDXMASK | ARM_PTE_SHMASK | ARM_PTE_PAGE_MASK;
++		if ((*old_pte & new_pte & ARM_TTE_VALID) && ((*old_pte ^ new_pte) & bbm_mask)) {
++			pmap_assert_locked(pmap, PMAP_LOCK_EXCLUSIVE);
++			pt_entry_t expected = *old_pte;
++			*old_pte = __atomic_load_n(pte_p, __ATOMIC_RELAXED);
++			if (expected == *old_pte) {
++				arm_lpae_replace_descriptor(pte_p, new_pte);
++				success = true;
++			}
++		} else {
++			success = __atomic_compare_exchange_n(pte_p, old_pte, new_pte, false,
++			    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
++		}
++#else
+ 		success = os_atomic_cmpxchgv(pte_p, *old_pte, new_pte, old_pte, acq_rel);
++#endif
+ 	}
+ 	__unreachable_ok_pop
+ 
+@@ -5986,7 +6048,7 @@
+ }
+ 
+ MARK_AS_PMAP_TEXT static pt_entry_t
+-wimg_to_pte(unsigned int wimg, __unused pmap_paddr_t pa)
++wimg_to_pte(unsigned int wimg, __unused uint64_t pa)
+ {
+ 	pt_entry_t pte;
+ 
+@@ -6076,7 +6138,7 @@
+ pmap_construct_pte(
+ 	const pmap_t pmap,
+ 	vm_map_address_t va,
+-	pmap_paddr_t pa,
++	uint64_t pa,
+ 	vm_prot_t prot,
+ 	vm_prot_t fault_type,
+ 	boolean_t wired,
+@@ -6104,7 +6166,7 @@
+ 		set_NX = true;
+ 	}
+ 
+-#if (__ARM_VMSA__ > 7)
++#if defined(__arm64__)
+ 	if (prot == VM_PROT_EXECUTE) {
+ 		set_XO = true;
+ 	}
+@@ -6113,7 +6175,12 @@
+ 	if (set_NX) {
+ 		pte |= pt_attr_leaf_xn(pt_attr);
+ 	} else {
+-#if     (__ARM_VMSA__ > 7)
++#if defined(ARM32_LPAE)
++		if (pmap != kernel_pmap) {
++			pte |= ARM_PTE_PNX;
++		}
++#endif
++#if defined(__arm64__)
+ 		if (pmap == kernel_pmap) {
+ 			pte |= ARM_PTE_NX;
+ 		} else {
+@@ -6133,7 +6200,7 @@
+ 			pte |= ARM_PTE_AP(AP_RONA);
+ 			*pp_attr_bits |= PP_ATTR_REFERENCED;
+ 		}
+-#if     (__ARM_VMSA__ == 7)
++#if defined(__arm__)
+ 		if ((_COMM_PAGE_BASE_ADDRESS <= va) && (va < _COMM_PAGE_BASE_ADDRESS + _COMM_PAGE_AREA_LENGTH)) {
+ 			pte = (pte & ~(ARM_PTE_APMASK)) | ARM_PTE_AP(AP_RORO);
+ 		}
+@@ -6200,14 +6267,14 @@
+ pmap_enter_options_internal(
+ 	pmap_t pmap,
+ 	vm_map_address_t v,
+-	pmap_paddr_t pa,
++	uint64_t pa,
+ 	vm_prot_t prot,
+ 	vm_prot_t fault_type,
+ 	unsigned int flags,
+ 	boolean_t wired,
+ 	unsigned int options)
+ {
+-	ppnum_t         pn = (ppnum_t)atop(pa);
++	ppnum_t         pn = (ppnum_t)atop_64(pa);
+ 	pt_entry_t      pte;
+ 	pt_entry_t      spte;
+ 	pt_entry_t      *pte_p;
+@@ -6265,6 +6332,9 @@
+ 	refcnt_updated = false;
+ 	wiredcnt_updated = false;
+ 
++#if defined(ARM32_LPAE)
++	lock_mode = PMAP_LOCK_EXCLUSIVE;
++#else
+ 	if ((prot & VM_PROT_EXECUTE) || TEST_PAGE_RATIO_4) {
+ 		/*
+ 		 * We need to take the lock exclusive here because of SPLAY_FIND in pmap_cs_enforce.
+@@ -6273,6 +6343,7 @@
+ 		 */
+ 		lock_mode = PMAP_LOCK_EXCLUSIVE;
+ 	}
++#endif
+ 	pmap_lock(pmap, lock_mode);
+ 
+ 	/*
+@@ -6304,7 +6375,7 @@
+ 	 * We need to be careful about modifying non-local data structures before commiting
+ 	 * the new pte since we may need to re-do the transaction.
+ 	 */
+-	spte = os_atomic_load(pte_p, relaxed);
++	spte = __atomic_load_n(pte_p, __ATOMIC_RELAXED);
+ 	while (!committed) {
+ 		refcnt = NULL;
+ 		wiredcnt = NULL;
+@@ -6361,13 +6432,13 @@
+ 					pmap_lock(pmap, PMAP_LOCK_EXCLUSIVE);
+ 					lock_mode = PMAP_LOCK_EXCLUSIVE;
+ 					/* pmap might have changed after we dropped the lock. Try again. */
+-					spte = os_atomic_load(pte_p, relaxed);
++					spte = __atomic_load_n(pte_p, __ATOMIC_RELAXED);
+ 					continue;
+ 				}
+ 			}
+ 			pmap_remove_range(pmap, v, pte_p, pte_p + PAGE_RATIO);
+ 			spte = ARM_PTE_TYPE_FAULT;
+-			assert(os_atomic_load(pte_p, acquire) == ARM_PTE_TYPE_FAULT);
++			assert(__atomic_load_n(pte_p, __ATOMIC_ACQUIRE) == ARM_PTE_TYPE_FAULT);
+ 		}
+ 
+ 		pte = pmap_construct_pte(pmap, v, pa, prot, fault_type, wired, pt_attr, &pp_attr_bits);
+@@ -6436,7 +6507,7 @@
+ 			} else if (pv_status == PV_ALLOC_RETRY) {
+ 				pvh_unlock(pai);
+ 				/* We dropped the pmap and PVH locks to allocate. Retry transaction. */
+-				spte = os_atomic_load(pte_p, relaxed);
++				spte = __atomic_load_n(pte_p, __ATOMIC_RELAXED);
+ 				continue;
+ 			}
+ 
+@@ -6700,7 +6771,7 @@
+ 
+ 	pmap_ledger_check_balance(pmap);
+ #else
+-	kr = pmap_enter_options_internal(pmap, v, (pmap_paddr_t)pa, prot, fault_type, flags, wired, options);
++	kr = pmap_enter_options_internal(pmap, v, pa, prot, fault_type, flags, wired, options);
+ #endif
+ 
+ 	PMAP_TRACE(2, PMAP_CODE(PMAP__ENTER) | DBG_FUNC_END, kr);
+@@ -6747,7 +6818,7 @@
+ 	boolean_t wired)
+ {
+ 	pt_entry_t     *pte_p;
+-	pmap_paddr_t    pa;
++	uint64_t    pa;
+ 
+ 	validate_pmap_mutable(pmap);
+ 
+@@ -6771,13 +6842,13 @@
+ 	 * Use volatile loads to prevent the compiler from collapsing references to 'pa' back to loads of pte_p
+ 	 * until we've grabbed the final PVH lock; PTE contents may change during this time.
+ 	 */
+-	pa = pte_to_pa(*((volatile pt_entry_t*)pte_p));
++	pa = pte_to_pa(__atomic_load_n(pte_p, __ATOMIC_RELAXED));
+ 
+ 	while (pa_valid(pa)) {
+-		pmap_paddr_t new_pa;
++		uint64_t new_pa;
+ 
+ 		pvh_lock(pa_index(pa));
+-		new_pa = pte_to_pa(*((volatile pt_entry_t*)pte_p));
++		new_pa = pte_to_pa(__atomic_load_n(pte_p, __ATOMIC_RELAXED));
+ 
+ 		if (pa == new_pa) {
+ 			break;
+@@ -7028,7 +7099,7 @@
+ #if (__ARM_VMSA__ == 7)
+ 	tt_entry_t     *tte_p, tte;
+ 	pt_entry_t     *pte_p;
+-	pmap_paddr_t    pa;
++	uint64_t    pa;
+ 
+ 	tte_p = pmap_tte(pmap, va);
+ 	if (tte_p == (tt_entry_t *) NULL) {
+@@ -7039,12 +7110,11 @@
+ 	if ((tte & ARM_TTE_TYPE_MASK) == ARM_TTE_TYPE_TABLE) {
+ 		pte_p = (pt_entry_t *) ttetokv(tte) + pte_index(pt_attr, va);
+ 		pa = pte_to_pa(*pte_p) | (va & ARM_PGMASK);
+-		//LIONEL ppn = (ppnum_t) atop(pte_to_pa(*pte_p) | (va & ARM_PGMASK));
+ #if DEVELOPMENT || DEBUG
+-		if (atop(pa) != 0 &&
++		if (atop_64(pa) != 0 &&
+ 		    ARM_PTE_IS_COMPRESSED(*pte_p, pte_p)) {
+ 			panic("pmap_vtophys(%p,0x%llx): compressed pte_p=%p 0x%llx with ppn=0x%x",
+-			    pmap, va, pte_p, (uint64_t) (*pte_p), atop(pa));
++			    pmap, va, pte_p, (uint64_t) (*pte_p), atop_64(pa));
+ 		}
+ #endif /* DEVELOPMENT || DEBUG */
+ #if defined(ARM_CORTEX_A53)
+@@ -7271,7 +7342,7 @@
+ 	}
+ 	return KERN_SUCCESS;
+ #else
+-	pmap_paddr_t    pa;
++	uint64_t    pa;
+ 	unsigned int    ttlevel = pt_attr_root_level(pt_attr);
+ 	tt_entry_t              *tte_p;
+ 	tt_entry_t              *tt_p;
+@@ -7285,7 +7356,7 @@
+ 		if (pmap_ttne(pmap, ttlevel + 1, v) == PT_ENTRY_NULL) {
+ 			pmap_unlock(pmap, PMAP_LOCK_SHARED);
+ 			while (pmap_tt_allocate(pmap, &tt_p, ttlevel + 1, ((options & PMAP_TT_ALLOCATE_NOWAIT)? PMAP_PAGES_ALLOCATE_NOWAIT : 0)) != KERN_SUCCESS) {
+-				if (options & PMAP_OPTIONS_NOWAIT) {
++				if ((options & PMAP_OPTIONS_NOWAIT) || pmap_allocates_from_aperture()) {
+ 					return KERN_RESOURCE_SHORTAGE;
+ 				}
+ #if XNU_MONITOR
+@@ -7302,7 +7373,8 @@
+ 				pmap_init_pte_page(pmap, (pt_entry_t *) tt_p, v, ttlevel + 1, FALSE);
+ 				pa = kvtophys_nofail((vm_offset_t)tt_p);
+ 				tte_p = pmap_ttne(pmap, ttlevel, v);
+-				*tte_p = (pa & ARM_TTE_TABLE_MASK) | ARM_TTE_TYPE_TABLE | ARM_TTE_VALID;
++				__atomic_store_n(tte_p, (pa & ARM_TTE_TABLE_MASK) | ARM_TTE_TYPE_TABLE | ARM_TTE_VALID,
++				    __ATOMIC_RELEASE);
+ 				PMAP_TRACE(4 + ttlevel, PMAP_CODE(PMAP__TTE), VM_KERNEL_ADDRHIDE(pmap), VM_KERNEL_ADDRHIDE(v & ~pt_attr_ln_offmask(pt_attr, ttlevel)),
+ 				    VM_KERNEL_ADDRHIDE((v & ~pt_attr_ln_offmask(pt_attr, ttlevel)) + pt_attr_ln_size(pt_attr, ttlevel)), *tte_p);
+ 				pa = 0x0ULL;
+@@ -7634,7 +7706,7 @@
+ 	pmap_assert_locked(pmap, PMAP_LOCK_SHARED);
+ 	const pt_attr_t * const pt_attr = pmap_get_pt_attr(pmap);
+ 	assert(end >= start);
+-	assert((end - start) <= pt_attr_twig_size(pt_attr));
++	assert((end - start) <= pmap_twig_remaining(pt_attr, start));
+ 	const uint64_t pmap_page_size = pt_attr_page_size(pt_attr);
+ 	vm_map_address_t va = start;
+ 	pt_entry_t     *pte_p, *start_pte_p, *end_pte_p, *curr_pte_p;
+@@ -7656,9 +7728,9 @@
+ 			if (__improbable(npages++ && pmap_pending_preemption())) {
+ 				return va;
+ 			}
+-			pmap_paddr_t pa = pte_to_pa(*((volatile pt_entry_t*)curr_pte_p));
++			uint64_t pa = pte_to_pa(__atomic_load_n(curr_pte_p, __ATOMIC_RELAXED));
+ 			if (pa_valid(pa)) {
+-				ppnum_t pn = (ppnum_t) atop(pa);
++				ppnum_t pn = (ppnum_t) atop_64(pa);
+ 				phys_attribute_clear_with_flush_range(pn, bits, options, NULL, flush_range);
+ 			}
+ 		}
+@@ -7691,12 +7763,7 @@
+ 	const pt_attr_t * const pt_attr = pmap_get_pt_attr(pmap);
+ 
+ 	while (va < end) {
+-		vm_map_address_t curr_end;
+-
+-		curr_end = ((va + pt_attr_twig_size(pt_attr)) & ~pt_attr_twig_offmask(pt_attr));
+-		if (curr_end > end) {
+-			curr_end = end;
+-		}
++		vm_map_address_t curr_end = va + (vm_map_address_t)MIN(end - va, pmap_twig_remaining(pt_attr, va));
+ 
+ 		va = phys_attribute_clear_twig_internal(pmap, va, curr_end, bits, options, &flush_range);
+ 		if ((va < curr_end) || pmap_pending_preemption()) {
+@@ -8160,7 +8227,7 @@
+ MARK_AS_PMAP_TEXT static void
+ pmap_switch_user_ttb(pmap_t pmap, pmap_cpu_data_t *cpu_data_ptr)
+ {
+-#if     (__ARM_VMSA__ == 7)
++#if defined(__arm__)
+ 	cpu_data_ptr->cpu_user_pmap = pmap;
+ 	cpu_data_ptr->cpu_user_pmap_stamp = pmap->stamp;
+ 	if (pmap != kernel_pmap) {
+@@ -8223,7 +8290,7 @@
+ MARK_AS_PMAP_TEXT void
+ pmap_clear_user_ttb_internal(void)
+ {
+-#if (__ARM_VMSA__ > 7)
++#if defined(__arm64__)
+ 	set_mmu_ttb(invalid_ttep & TTBR_BADDR_MASK);
+ #else
+ 	if (arm_lpae_ttbcr() & ARM_LPAE_TTBCR_EAE) {
+@@ -8269,7 +8336,7 @@
+ 	int             options,
+ 	pmap_tlb_flush_range_t *flush_range)
+ {
+-	pmap_paddr_t     phys = ptoa(ppnum);
++	uint64_t     phys = ptoa_64(ppnum);
+ 	pv_entry_t      *pve_p;
+ 	pt_entry_t      *pte_p;
+ 	unsigned int     pai;
+@@ -8597,7 +8664,7 @@
+ 	int             options,
+ 	__unused void   *arg)
+ {
+-	pmap_paddr_t    phys = ptoa(ppnum);
++	uint64_t    phys = ptoa_64(ppnum);
+ 
+ 	assert(ppnum != vm_page_fictitious_addr);
+ 
+@@ -8625,7 +8692,7 @@
+ 	vm_prot_t fault_type,
+ 	pt_entry_t *pte_p)
+ {
+-	pmap_paddr_t    pa = ptoa(ppnum);
++	uint64_t    pa = ptoa_64(ppnum);
+ 	pv_entry_t     *pve_p;
+ 	unsigned int    pai;
+ 	boolean_t       result;
+@@ -8846,7 +8913,7 @@
+ 	pt_entry_t     *ptep;
+ 	pt_entry_t      spte = ARM_PTE_TYPE_FAULT;
+ 	unsigned int    pai;
+-	pmap_paddr_t    pa;
++	uint64_t    pa;
+ 	validate_pmap_mutable(pmap);
+ 
+ 	pmap_lock(pmap, PMAP_LOCK_SHARED);
+@@ -8860,7 +8927,7 @@
+ 	ptep = pmap_pte(pmap, va & ~(pmap_page_size - 1));
+ 	if (ptep != PT_ENTRY_NULL) {
+ 		while (true) {
+-			spte = *((volatile pt_entry_t*)ptep);
++			spte = __atomic_load_n(ptep, __ATOMIC_RELAXED);
+ 
+ 			pa = pte_to_pa(spte);
+ 
+@@ -8873,7 +8940,7 @@
+ 			if (!pa_valid(pa)) {
+ 				pmap_unlock(pmap, PMAP_LOCK_SHARED);
+ #if XNU_MONITOR
+-				if (pmap_cache_attributes((ppnum_t)atop(pa)) & PP_ATTR_MONITOR) {
++				if (pmap_cache_attributes((ppnum_t)atop_64(pa)) & PP_ATTR_MONITOR) {
+ 					return KERN_PROTECTION_FAILURE;
+ 				} else
+ #endif
+@@ -8916,7 +8983,7 @@
+ 			ppattr_clear_modfault(pai);
+ 		}
+ 
+-		if (arm_clear_fast_fault((ppnum_t)atop(pa), fault_type, PT_ENTRY_NULL)) {
++		if (arm_clear_fast_fault((ppnum_t)atop_64(pa), fault_type, PT_ENTRY_NULL)) {
+ 			/*
+ 			 * Should this preserve KERN_PROTECTION_FAILURE?  The
+ 			 * cost of not doing so is a another fault in a case
+@@ -8932,11 +8999,14 @@
+ 	 * on mappings of the same page
+ 	 */
+ 	if ((result == KERN_FAILURE) && (spte & ARM_PTE_AF)) {
+-		uintptr_t ap_ro, ap_rw, ap_x;
++		pt_entry_t ap_ro, ap_rw, ap_x;
+ 		if (pmap == kernel_pmap) {
+ 			ap_ro = ARM_PTE_AP(AP_RONA);
+ 			ap_rw = ARM_PTE_AP(AP_RWNA);
++			ap_x = 0;
++#if defined(__arm64__)
+ 			ap_x = ARM_PTE_NX;
++#endif
+ 		} else {
+ 			ap_ro = pt_attr_leaf_ro(pmap_get_pt_attr(pmap));
+ 			ap_rw = pt_attr_leaf_rw(pmap_get_pt_attr(pmap));
+@@ -8957,7 +9027,7 @@
+ 		}
+ 	}
+ 
+-	if ((result == KERN_FAILURE) && arm_clear_fast_fault((ppnum_t)atop(pa), fault_type, ptep)) {
++	if ((result == KERN_FAILURE) && arm_clear_fast_fault((ppnum_t)atop_64(pa), fault_type, ptep)) {
+ 		/*
+ 		 * A prior arm_clear_fast_fault() operation may have returned early due to
+ 		 * another pending PV list operation or an excessively large PV list.
+@@ -8990,7 +9060,7 @@
+ 	    VM_KERNEL_ADDRHIDE(pmap), VM_KERNEL_ADDRHIDE(va), fault_type,
+ 	    from_user);
+ 
+-#if     (__ARM_VMSA__ == 7)
++#if defined(__arm__)
+ 	if (pmap != kernel_pmap) {
+ 		pmap_cpu_data_t *cpu_data_ptr = pmap_get_cpu_data();
+ 		pmap_t          cur_pmap;
+@@ -9015,7 +9085,7 @@
+ 	result = arm_fast_fault_internal(pmap, va, fault_type, was_af_fault, from_user);
+ #endif
+ 
+-#if (__ARM_VMSA__ == 7)
++#if defined(__arm__)
+ done:
+ #endif
+ 
+@@ -10212,7 +10282,7 @@
+ 			panic("%s: attempting to overwrite non-empty TTE %p in pmap %p",
+ 			    __func__, gtte_p, grand);
+ 		}
+-		*gtte_p = *stte_p;
++		__atomic_store_n(gtte_p, __atomic_load_n(stte_p, __ATOMIC_RELAXED), __ATOMIC_RELEASE);
+ 		vaddr += ARM_TT_L1_SIZE;
+ 	}
+ 	vrestart = vaddr | PMAP_NEST_GRAND;
+@@ -10236,7 +10306,7 @@
+ 			panic("%s: attempting to overwrite non-empty TTE %p in pmap %p",
+ 			    __func__, gtte_p, grand);
+ 		}
+-		*gtte_p = *stte_p;
++		__atomic_store_n(gtte_p, __atomic_load_n(stte_p, __ATOMIC_RELAXED), __ATOMIC_RELEASE);
+ 
+ 		vaddr += pt_attr_twig_size(pt_attr);
+ 		vrestart = vaddr | PMAP_NEST_GRAND;
+@@ -10455,7 +10525,7 @@
+ 				 */
+ 				setbit(current_index, (int *)grand->nested_pmap->nested_region_asid_bitmap);
+ 				for (cpte = bpte; (bpte != NULL) && (addr < vlim); cpte += PAGE_RATIO) {
+-					pmap_paddr_t    pa;
++					uint64_t    pa;
+ 					unsigned int    pai = 0;
+ 					boolean_t               managed = FALSE;
+ 					pt_entry_t  spte;
+@@ -10547,7 +10617,7 @@
+ 		 * nested in the first place.
+ 		 */
+ 		if (tte_p != NULL) {
+-			*tte_p = ARM_TTE_TYPE_FAULT;
++			__atomic_store_n(tte_p, ARM_TTE_TYPE_FAULT, __ATOMIC_RELAXED);
+ 		}
+ 		addr += pt_attr_twig_size(pt_attr);
+ 		vrestart = addr | PMAP_NEST_GRAND;
+@@ -10652,8 +10722,8 @@
+ 	pmap_t pmap,
+ 	bool last_level_only __unused)
+ {
+-#if     (__ARM_VMSA__ == 7)
+-	vm_offset_t     end = va + length;
++#if defined(__arm__)
++	const uint64_t end = (uint64_t)va + length;
+ 	uint32_t        asid;
+ 
+ 	asid = pmap->hw_asid;
+@@ -10676,16 +10746,15 @@
+ #if     !__ARM_MP_EXT__
+ 		flush_mmu_tlb();
+ #else
+-		va = arm_trunc_page(va);
+-		while (va < end) {
+-			flush_mmu_tlb_mva_entries_async(va);
+-			va += ARM_SMALL_PAGE_SIZE;
++		for (uint64_t page = arm_trunc_page(va); page < end; page += ARM_SMALL_PAGE_SIZE) {
++			flush_mmu_tlb_mva_entries_async((vm_offset_t)page);
+ 		}
+ #endif
+ 		return;
+ 	}
+-	va = arm_trunc_page(va) | (asid & 0xff);
+-	flush_mmu_tlb_entries_async(va, end);
++	for (uint64_t page = arm_trunc_page(va); page < end; page += ARM_SMALL_PAGE_SIZE) {
++		flush_mmu_tlb_entry_async((vm_offset_t)page | (asid & 0xff));
++	}
+ 
+ #else
+ 	unsigned long pmap_page_shift = pt_attr_leaf_shift(pmap_get_pt_attr(pmap));
+@@ -10734,7 +10803,7 @@
+ MARK_AS_PMAP_TEXT static void
+ flush_mmu_tlb_full_asid_async(pmap_t pmap)
+ {
+-#if (__ARM_VMSA__ == 7)
++#if defined(__arm__)
+ 	flush_mmu_tlb_asid_async(pmap->hw_asid);
+ #else /* (__ARM_VMSA__ == 7) */
+ 	flush_mmu_tlb_asid_async((uint64_t)(pmap->hw_asid) << TLBI_ASID_SHIFT);
+@@ -10782,6 +10851,23 @@
+ 		result = pp_attr_current & PP_ATTR_WIMG_MASK;
+ 	}
+ 	return result;
++}
++
++MARK_AS_PMAP_TEXT static void
++pmap_force_clean_phys_page(ppnum_t pn)
++{
++	const uint64_t pa = ptoa_64(pn);
++#if defined(ARM32_LPAE)
++	if (arm_physmap_span(pa) == 0) {
++		mp_disable_preemption();
++		unsigned int window = pmap_map_cpu_windows_copy(pn, VM_PROT_READ, VM_WIMG_COPYBACK);
++		pmap_force_dcache_clean(pmap_cpu_windows_copy_addr(cpu_number(), window), PAGE_SIZE);
++		pmap_unmap_cpu_windows_copy(window);
++		mp_enable_preemption();
++		return;
++	}
++#endif
++	pmap_force_dcache_clean(phystokv(pa), PAGE_SIZE);
+ }
+ 
+ MARK_AS_PMAP_TEXT static void
+@@ -10797,14 +10883,14 @@
+ 	}
+ 
+ 	if ((wimg_bits_new == VM_WIMG_RT) && (wimg_bits_prev != VM_WIMG_RT)) {
+-		pmap_force_dcache_clean(phystokv(ptoa(pn)), PAGE_SIZE);
++		pmap_force_clean_phys_page(pn);
+ 	}
+ }
+ 
+ MARK_AS_PMAP_TEXT __unused void
+ pmap_update_compressor_page_internal(ppnum_t pn, unsigned int prev_cacheattr, unsigned int new_cacheattr)
+ {
+-	pmap_paddr_t paddr = ptoa(pn);
++	uint64_t paddr = ptoa_64(pn);
+ 	const unsigned int pai = pa_index(paddr);
+ 
+ 	if (__improbable(!pa_valid(paddr))) {
+@@ -10882,7 +10968,7 @@
+ 	boolean_t doit,
+ 	unsigned int *res)
+ {
+-	pmap_paddr_t    paddr;
++	uint64_t        paddr;
+ 	unsigned int    pai;
+ 	pp_attr_t       pp_attr_current;
+ 	pp_attr_t       pp_attr_template;
+@@ -10901,7 +10987,7 @@
+ 		}
+ 	}
+ 
+-	paddr = ptoa(pn);
++	paddr = ptoa_64(pn);
+ 
+ 	if (!pa_valid(paddr)) {
+ 		panic("pmap_batch_set_cache_attributes(): pn 0x%08x not managed", pn);
+@@ -10946,7 +11032,7 @@
+ 		}
+ 		pvh_unlock(pai);
+ 		if ((wimg_bits_new == VM_WIMG_RT) && (wimg_bits_prev != VM_WIMG_RT)) {
+-			pmap_force_dcache_clean(phystokv(paddr), PAGE_SIZE);
++			pmap_force_clean_phys_page(pn);
+ 		}
+ 	} else {
+ 		if (wimg_bits_new == VM_WIMG_COPYBACK) {
+@@ -11000,13 +11086,13 @@
+ 	unsigned int cacheattr,
+ 	boolean_t external __unused)
+ {
+-	pmap_paddr_t    paddr;
++	uint64_t        paddr;
+ 	unsigned int    pai;
+ 	pp_attr_t       pp_attr_current;
+ 	pp_attr_t       pp_attr_template;
+ 	unsigned int    wimg_bits_prev, wimg_bits_new;
+ 
+-	paddr = ptoa(pn);
++	paddr = ptoa_64(pn);
+ 
+ 	if (!pa_valid(paddr)) {
+ 		return;                         /* Not a managed page. */
+@@ -11080,7 +11166,7 @@
+ 	ppnum_t ppnum,
+ 	unsigned attributes)
+ {
+-	pmap_paddr_t    phys = ptoa(ppnum);
++	uint64_t    phys = ptoa_64(ppnum);
+ 	pv_entry_t      *pve_p;
+ 	pt_entry_t      *pte_p;
+ 	pv_entry_t      **pv_h;
+@@ -11112,6 +11198,9 @@
+ 	}
+ 
+ #if __ARM_PTE_PHYSMAP__
++#if defined(ARM32_LPAE)
++	if (arm_physmap_span(phys) != 0) {
++#endif
+ 	vm_offset_t kva = phystokv(phys);
+ 	pte_p = pmap_pte(kernel_pmap, kva);
+ 
+@@ -11128,9 +11217,16 @@
+ 		    __FUNCTION__, pte_p, (void *)kva, tmplate);
+ 	}
+ #endif
++#if defined(ARM32_LPAE)
++	arm_lpae_replace_descriptor(pte_p, tmplate);
++#else
+ 	write_pte_strong(pte_p, tmplate);
+ 	flush_mmu_tlb_region_asid_async(kva, PAGE_SIZE, kernel_pmap, true);
+ 	tlb_flush_needed = TRUE;
++#endif
++#if defined(ARM32_LPAE)
++	}
++#endif
+ #endif
+ 
+ 	pai = pa_index(phys);
+@@ -11148,7 +11244,6 @@
+ 
+ 	int pve_ptep_idx = 0;
+ 	while ((pve_p != PV_ENTRY_NULL) || (pte_p != PT_ENTRY_NULL)) {
+-		vm_map_address_t va;
+ 		pmap_t          pmap;
+ 
+ 		if (pve_p != PV_ENTRY_NULL) {
+@@ -11164,15 +11259,18 @@
+ 		}
+ #endif
+ 		pmap = ptep_get_pmap(pte_p);
+-		va = ptep_get_va(pte_p);
+ 
+ 		tmplate = *pte_p;
+ 		tmplate &= ~(ARM_PTE_ATTRINDXMASK | ARM_PTE_SHMASK);
+ 		tmplate |= pmap_get_pt_ops(pmap)->wimg_to_pte(attributes, phys);
+ 
++#if defined(ARM32_LPAE)
++		arm_lpae_replace_descriptor(pte_p, tmplate);
++#else
+ 		write_pte_strong(pte_p, tmplate);
+-		pmap_get_pt_ops(pmap)->flush_tlb_region_async(va, pt_attr_page_size(pmap_get_pt_attr(pmap)) * PAGE_RATIO, pmap, true);
++		pmap_get_pt_ops(pmap)->flush_tlb_region_async(ptep_get_va(pte_p), pt_attr_page_size(pmap_get_pt_attr(pmap)) * PAGE_RATIO, pmap, true);
+ 		tlb_flush_needed = TRUE;
++#endif
+ 
+ cache_skip_pve:
+ 		pte_p = PT_ENTRY_NULL;
+@@ -11188,7 +11286,7 @@
+ 	PMAP_TRACE(2, PMAP_CODE(PMAP__UPDATE_CACHING) | DBG_FUNC_END, ppnum, attributes);
+ }
+ 
+-#if (__ARM_VMSA__ == 7)
++#if defined(__arm__)
+ void
+ pmap_create_sharedpages(vm_map_address_t *kernel_data_addr, vm_map_address_t *kernel_text_addr,
+     vm_map_address_t *user_commpage_addr)
+@@ -11205,7 +11303,7 @@
+ 		panic("%s: commpage allocation failed: %d", __func__, kr);
+ 	}
+ 
+-	kr = pmap_enter(kernel_pmap, _COMM_PAGE_BASE_ADDRESS, atop(pa), VM_PROT_READ | VM_PROT_WRITE, VM_PROT_NONE, VM_WIMG_USE_DEFAULT, TRUE);
++	kr = pmap_enter(kernel_pmap, _COMM_PAGE_BASE_ADDRESS, atop_64(pa), VM_PROT_READ | VM_PROT_WRITE, VM_PROT_NONE, VM_WIMG_USE_DEFAULT, TRUE);
+ 	assert(kr == KERN_SUCCESS);
+ 
+ 	*kernel_data_addr = phystokv(pa);
+@@ -11670,17 +11768,15 @@
+ 		pt_entry_t     *bpte_p, *epte_p;
+ 		pt_entry_t     *pte_p;
+ 
+-		block_end = (block_start + pt_attr_twig_size(pt_attr)) & ~pt_attr_twig_offmask(pt_attr);
+-		if (block_end > va_end) {
+-			block_end = va_end;
+-		}
++		block_end = block_start + (vm_map_address_t)MIN(va_end - block_start,
++		    pmap_twig_remaining(pt_attr, block_start));
+ 
+ 		tte_p = pmap_tte(pmap, block_start);
+ 		if ((tte_p != PT_ENTRY_NULL)
+ 		    && ((*tte_p & ARM_TTE_TYPE_MASK) == ARM_TTE_TYPE_TABLE)) {
+ 			pte_p = (pt_entry_t *) ttetokv(*tte_p);
+ 			bpte_p = &pte_p[pte_index(pt_attr, block_start)];
+-			epte_p = &pte_p[pte_index(pt_attr, block_end)];
++			epte_p = bpte_p + ((block_end - block_start) >> pt_attr_leaf_shift(pt_attr));
+ 
+ 			for (pte_p = bpte_p; pte_p < epte_p; pte_p++) {
+ 				if (*pte_p != ARM_PTE_EMPTY) {
+@@ -11930,7 +12026,7 @@
+ 
+ 	pvh_unlock(pai);
+ 
+-	pmap_page_protect_options_internal((ppnum_t)atop(pa), VM_PROT_READ, 0, NULL);
++	pmap_page_protect_options_internal((ppnum_t)atop_64(pa), VM_PROT_READ, 0, NULL);
+ 
+ 	/**
+ 	 * Double-check that the mapping didn't change physical addresses before the
+@@ -12329,7 +12425,7 @@
+ #if XNU_MONITOR
+ 	pmap_ppl_lockdown_page(va, PVH_FLAG_LOCKDOWN_RO, true);
+ #else /* XNU_MONITOR */
+-	pmap_page_protect(atop_kernel(kvtophys(va)), VM_PROT_READ);
++	pmap_page_protect(pmap_find_phys(kernel_pmap, va), VM_PROT_READ);
+ #endif /* XNU_MONITOR */
+ }
+ 
+@@ -12363,7 +12459,7 @@
+ 		panic("%s: address range %p, %p not page-aligned to 0x%llx", __func__, (void*)start, (void*)end, pt_attr_page_size(pt_attr));
+ 	}
+ 
+-	if (__improbable((end < start) || (end > ((start + pt_attr_twig_size(pt_attr)) & ~pt_attr_twig_offmask(pt_attr))))) {
++	if (__improbable((end < start) || (end - start > pmap_twig_remaining(pt_attr, start)))) {
+ 		panic("%s: invalid address range %p, %p", __func__, (void*)start, (void*)end);
+ 	}
+ 
+@@ -12376,7 +12472,7 @@
+ 	if ((*tte_p & ARM_TTE_TYPE_MASK) == ARM_TTE_TYPE_TABLE) {
+ 		pte_p = (pt_entry_t *) ttetokv(*tte_p);
+ 		bpte = &pte_p[pte_index(pt_attr, start)];
+-		epte = &pte_p[pte_index(pt_attr, end)];
++		epte = bpte + ((end - start) >> pt_attr_leaf_shift(pt_attr));
+ 
+ 		for (; bpte < epte; bpte++) {
+ 			if (ARM_PTE_IS_COMPRESSED(*bpte, bpte)) {
+@@ -12427,14 +12523,8 @@
+ 
+ 	va = start;
+ 	while (va < end) {
+-		vm_map_address_t l;
++		vm_map_address_t l = va + (vm_map_address_t)MIN(end - va, pmap_twig_remaining(pt_attr, va));
+ 		mach_vm_size_t resident_bytes;
+-
+-		l = ((va + pt_attr_twig_size(pt_attr)) & ~pt_attr_twig_offmask(pt_attr));
+-
+-		if (l > end) {
+-			l = end;
+-		}
+ #if XNU_MONITOR
+ 		resident_bytes = pmap_query_resident_ppl(pmap, va, l, compressed_bytes_p);
+ #else
+@@ -12528,12 +12618,12 @@
+ 
+ boolean_t
+ pmap_enforces_execute_only(
+-#if (__ARM_VMSA__ == 7)
++#if defined(__arm__)
+ 	__unused
+ #endif
+ 	pmap_t pmap)
+ {
+-#if (__ARM_VMSA__ > 7)
++#if defined(__arm64__)
+ 	return pmap != kernel_pmap;
+ #else
+ 	return FALSE;
+@@ -12603,7 +12693,7 @@
+ 	vm_map_offset_t va,
+ 	int             *disp_p)
+ {
+-	pmap_paddr_t    pa;
++	uint64_t    pa;
+ 	int             disp;
+ 	unsigned int    pai;
+ 	pt_entry_t      *pte;
+@@ -12626,7 +12716,7 @@
+ 		goto done;
+ 	}
+ 
+-	pa = pte_to_pa(*((volatile pt_entry_t*)pte));
++	pa = pte_to_pa(__atomic_load_n(pte, __ATOMIC_RELAXED));
+ 	if (pa == 0) {
+ 		if (ARM_PTE_IS_COMPRESSED(*pte, pte)) {
+ 			disp |= PMAP_QUERY_PAGE_COMPRESSED;
+@@ -12688,7 +12778,7 @@
+ static vm_map_size_t
+ pmap_user_va_size(pmap_t pmap __unused)
+ {
+-#if (__ARM_VMSA__ == 7)
++#if defined(__arm__)
+ 	return VM_MAX_ADDRESS;
+ #else
+ #if __ARM_MIXED_PAGE_SIZE__
+@@ -13472,7 +13562,7 @@
+ pmap_test_check_refmod(pmap_paddr_t pa, unsigned int should_be_set)
+ {
+ 	unsigned int should_be_clear = (~should_be_set) & (VM_MEM_REFERENCED | VM_MEM_MODIFIED);
+-	unsigned int bits = pmap_get_refmod((ppnum_t)atop(pa));
++	unsigned int bits = pmap_get_refmod((ppnum_t)atop_64(pa));
+ 
+ 	bool retval = (((bits & should_be_set) == should_be_set) && ((bits & should_be_clear) == 0));
+ 
+@@ -13547,7 +13637,7 @@
+ 	ppnum_t pn = VM_PAGE_GET_PHYS_PAGE(unwired_vm_page);
+ 	ppnum_t wired_pn = VM_PAGE_GET_PHYS_PAGE(wired_vm_page);
+ 
+-	pmap_paddr_t pa = ptoa(pn);
++	uint64_t pa = ptoa_64(pn);
+ 	pmap_paddr_t wired_pa = ptoa(wired_pn);
+ 
+ 	/*
+@@ -13788,6 +13878,14 @@
+ #endif /* __ARM_MIXED_PAGE_SIZE__ */
+ 
+ #else /* __arm__ */
++#if defined(ARM32_LPAE)
++	const vm_map_address_t high_start = 0xffe0a000;
++	const vm_map_address_t high_end = 0xffe0b000;
++	const uint64_t high_remaining = pmap_twig_remaining(native_pt_attr, high_start);
++	T_ASSERT(high_remaining == UINT64_C(0x1f6000) &&
++	    high_start + MIN(high_end - high_start, high_remaining) == high_end,
++	    "Clamp a range within the final twig without wrapping its exclusive end");
++#endif
+ 	const size_t table_count = 3;
+ 	arm_lpae_table_t *tables = kalloc_data(table_count * sizeof(*tables), Z_WAITOK);
+ 	T_ASSERT_NOTNULL(tables, "Allocate LPAE bootstrap table pool");
+@@ -13842,11 +13940,11 @@
+ 	};
+ 	const struct arm_lpae_kernel_mapping kernel[] = {
+ 		{ 0x80000000, { 0xc0000000, ARM_LPAE_BLOCK_BYTES },
+-		  ARM_LPAE_STAGE1_INNER_SHARED | ARM_LPAE_STAGE1_AP_READ_ONLY },
++		  ARM_LPAE_STAGE1_INNER_SHARED | ARM_LPAE_STAGE1_AP_READ_ONLY, false },
+ 		{ 0x80200000, { UINT64_C(0x100000000), ARM_LPAE_BLOCK_BYTES },
+-		  ARM_LPAE_STAGE1_INNER_SHARED | ARM_LPAE_STAGE1_NEVER_EXECUTE },
++		  ARM_LPAE_STAGE1_INNER_SHARED | ARM_LPAE_STAGE1_NEVER_EXECUTE, false },
+ 		{ HIGH_EXC_VECTORS, { 0x60010000, ARM_LPAE_PAGE_BYTES },
+-		  ARM_LPAE_STAGE1_INNER_SHARED | ARM_LPAE_STAGE1_AP_READ_ONLY },
++		  ARM_LPAE_STAGE1_INNER_SHARED | ARM_LPAE_STAGE1_AP_READ_ONLY, false },
+ 	};
+ 	struct arm_lpae_boot_roots roots;
+ 	const struct arm_lpae_phys_range identity = { 0xc0001000, ARM_LPAE_PAGE_BYTES };
+@@ -13885,7 +13983,7 @@
+ 	};
+ 	// Keep the permanent VA away from the identity range at the split.
+ 	const struct arm_lpae_kernel_mapping separated = {
+-		0x80400000, kernel[0].physical, kernel[0].attributes
++		0x80400000, kernel[0].physical, kernel[0].attributes, false
+ 	};
+ 	built = arm_lpae_bootstrap_build_roots(&map, &separated, 1, crossing, &copy_window, 1, &roots);
+ 	bool crossed = built &&
+diff --git a/osfmk/arm/pmap.h b/osfmk/arm/pmap.h
+--- a/osfmk/arm/pmap.h
++++ b/osfmk/arm/pmap.h
+@@ -121,6 +121,9 @@
+ 
+ typedef uint64_t tt_entry_t; /* translation table entry type */
+ typedef uint64_t pt_entry_t; /* page table entry type */
++#elif defined(ARM32_LPAE)
++typedef uint64_t tt_entry_t;
++typedef uint64_t pt_entry_t;
+ #elif defined(__arm__)
+ typedef uint32_t tt_entry_t; /* translation table entry type */
+ typedef uint32_t pt_entry_t; /* page table entry type */
+@@ -378,7 +381,7 @@
+ 
+ 
+ /* Convert translation/page table entry to kernel virtual address. */
+-#define ttetokv(a) (phystokv(tte_to_pa(a)))
++#define ttetokv(a) (phystokv((pmap_paddr_t)tte_to_pa(a)))
+ #define ptetokv(a) (phystokv(pte_to_pa(a)))
+ 
+ struct pmap {
+@@ -589,6 +592,7 @@
+ extern vm_map_address_t phystokv_range(pmap_paddr_t pa, vm_size_t *max_len);
+ 
+ extern vm_map_address_t pmap_map(vm_map_address_t va, vm_offset_t sa, vm_offset_t ea, vm_prot_t prot, unsigned int flags);
++extern vm_map_address_t pmap_map_range64(vm_map_address_t va, uint64_t sa, uint64_t ea, vm_prot_t prot, unsigned int flags);
+ extern vm_map_address_t pmap_map_high_window_bd( vm_offset_t pa, vm_size_t len, vm_prot_t prot);
+ extern kern_return_t pmap_map_block(pmap_t pmap, addr64_t va, ppnum_t pa, uint32_t size, vm_prot_t prot, int attr, unsigned int flags);
+ extern kern_return_t pmap_map_block_addr(pmap_t pmap, addr64_t va, pmap_paddr_t pa, uint32_t size, vm_prot_t prot, int attr, unsigned int flags);
+diff --git a/osfmk/arm/proc_reg.h b/osfmk/arm/proc_reg.h
+--- a/osfmk/arm/proc_reg.h
++++ b/osfmk/arm/proc_reg.h
+@@ -73,8 +73,12 @@
+ #if defined(ARM_CORTEX_A53)
+ #define __ARM_ARCH__ 7
+ #define __ARM_SUB_ARCH__ CPU_ARCH_ARMv7k
++#if defined(ARM32_LPAE) && !defined(__ASSEMBLER__)
++#define __ARM_VMSA__ 8
++#else
+ #define __ARM_VMSA__ 7
++#endif
+ #define __ARM_VFP__ 4
+ #define __ARM_PTE_PHYSMAP__ 1
+ #define __ARM_MP_EXT__ 1
+ #define __ARM_COHERENT_CACHE__ 1
+@@ -260,6 +264,17 @@
+ #define FSR_PPERM      0x0000000F /* Permission Page */
+ #define FSR_EXT        0x00001000 /* External (Implementation Defined Classification) */
+ 
++#define FSR_LONG_FORMAT 0x00000200
++#define FSR_LONG_STATUS_MASK 0x0000003F
++#define FSR_LONG_TRANSLATION_FIRST 0x05
++#define FSR_LONG_TRANSLATION_LAST 0x07
++#define FSR_LONG_ACCESS_FIRST 0x09
++#define FSR_LONG_ACCESS_LAST 0x0B
++#define FSR_LONG_PERMISSION_FIRST 0x0D
++#define FSR_LONG_PERMISSION_LAST 0x0F
++#define FSR_LONG_ALIGN 0x21
++#define FSR_LONG_DEBUG 0x22
++
+ #define FSR_MASK       0x0000040F /* Valid bits */
+ #define FSR_ALIGN_MASK 0x0000040D /* Valid bits to check align */
+ 
+@@ -398,7 +413,7 @@
+ 
+ #define MAX_L2_CLINE_BYTES (1 << MAX_L2_CLINE)
+ 
+-#if (__ARM_VMSA__ <= 7)
++#if defined(__arm__)
+ 
+ /*
+  *  SCTLR: System Control Register
+@@ -568,6 +583,93 @@
+ #define ARM_DOM_DEFAULT 0   /* domain that forces AP use */
+ #define ARM_DAC_SETUP   0x1
+ 
++#if defined(ARM32_LPAE) && !defined(__ASSEMBLER__)
++#include <arm/arm_lpae.h>
++
++#define CACHE_ATTRINDX_WRITEBACK 0
++#define CACHE_ATTRINDX_WRITECOMB 2
++#define CACHE_ATTRINDX_WRITETHRU 3
++#define CACHE_ATTRINDX_DISABLE 1
++#define CACHE_ATTRINDX_INNERWRITEBACK CACHE_ATTRINDX_WRITEBACK
++#define CACHE_ATTRINDX_POSTED CACHE_ATTRINDX_DISABLE
++#define CACHE_ATTRINDX_POSTED_REORDERED CACHE_ATTRINDX_DISABLE
++#define CACHE_ATTRINDX_POSTED_COMBINED_REORDERED CACHE_ATTRINDX_DISABLE
++#define CACHE_ATTRINDX_DEFAULT CACHE_ATTRINDX_WRITEBACK
++
++#define AP_RWNA 0
++#define AP_RWRW 1
++#define AP_RONA 2
++#define AP_RORO 3
++
++#define SH_INNER_MEMORY 3
++#define SH_OUTER_MEMORY SH_INNER_MEMORY
++
++#define ARM_SMALL_PAGE_SIZE ARM_PGBYTES
++
++#define ARM_TT_L1_SHIFT ARM_LPAE_ROOT_SHIFT
++#define ARM_TT_L2_SHIFT ARM_LPAE_BLOCK_SHIFT
++#define ARM_TT_L3_SHIFT ARM_LPAE_PAGE_SHIFT
++#define ARM_TT_L1_SIZE (1ULL << ARM_TT_L1_SHIFT)
++#define ARM_TT_L2_SIZE ARM_LPAE_BLOCK_BYTES
++#define ARM_TT_L3_SIZE ARM_LPAE_PAGE_BYTES
++#define ARM_TT_L1_OFFMASK (ARM_TT_L1_SIZE - 1)
++#define ARM_TT_L2_OFFMASK (ARM_TT_L2_SIZE - 1)
++#define ARM_TT_L3_OFFMASK (ARM_TT_L3_SIZE - 1)
++#define ARM_TT_L1_INDEX_MASK ARM_TT_L1_SIZE
++#define ARM_TT_L2_INDEX_MASK ((ARM_LPAE_TABLE_ENTRIES - 1) << ARM_TT_L2_SHIFT)
++#define ARM_TT_L3_INDEX_MASK ((ARM_LPAE_TABLE_ENTRIES - 1) << ARM_TT_L3_SHIFT)
++#define ARM_TT_LEAF_SHIFT ARM_TT_L3_SHIFT
++#define ARM_TT_LEAF_INDEX_MASK ARM_TT_L3_INDEX_MASK
++
++#define ARM_TTE_EMPTY 0ULL
++#define ARM_TTE_TYPE_FAULT 0ULL
++#define ARM_TTE_VALID ARM_LPAE_STAGE1_VALID
++#define ARM_TTE_TYPE_MASK (ARM_LPAE_STAGE1_TYPE_MASK & ~ARM_TTE_VALID)
++#define ARM_TTE_TYPE_BLOCK 0ULL
++#define ARM_TTE_TYPE_TABLE ARM_TTE_TYPE_MASK
++#define ARM_TTE_TYPE_L3BLOCK ARM_TTE_TYPE_MASK
++#define ARM_TTE_TABLE_MASK ARM_LPAE_OUTPUT_MASK
++#define ARM_TTE_PA_MASK ARM_LPAE_OUTPUT_MASK
++#define ARM_TTE_MAX ARM_LPAE_TABLE_ENTRIES
++
++#define PTE_SHIFT 3
++#define PTE_PGENTRIES ARM_LPAE_TABLE_ENTRIES
++#define ARM_PTE_EMPTY 0ULL
++#define ARM_PTE_TYPE_FAULT 0ULL
++#define ARM_PTE_TYPE ARM_LPAE_STAGE1_PAGE
++#define ARM_PTE_TYPE_VALID ARM_LPAE_STAGE1_TYPE_MASK
++#define ARM_PTE_TYPE_MASK ARM_TTE_TYPE_MASK
++#define ARM_PTE_PAGE_MASK ARM_LPAE_OUTPUT_MASK
++#define ARM_PTE_APSHIFT 6
++#define ARM_PTE_AP(x) ((uint64_t)(x) << ARM_PTE_APSHIFT)
++#define ARM_PTE_APMASK ARM_PTE_AP(3)
++#define ARM_PTE_ATTRINDX(x) ((uint64_t)(x) << 2)
++#define ARM_PTE_ATTRINDXMASK ARM_PTE_ATTRINDX(7)
++#define ARM_PTE_SH(x) ((uint64_t)(x) << 8)
++#define ARM_PTE_SHMASK ARM_PTE_SH(3)
++#define ARM_PTE_AF ARM_LPAE_STAGE1_AF
++#define ARM_PTE_AFMASK ARM_PTE_AF
++#define ARM_PTE_NG ARM_LPAE_STAGE1_NOT_GLOBAL
++#define ARM_PTE_HINT_MASK (1ULL << 52)
++#define ARM_PTE_PNX (1ULL << 53)
++#define ARM_PTE_NX (1ULL << 54)
++#define ARM_PTE_NX_MASK ARM_PTE_NX
++#define ARM_PTE_XMASK (ARM_PTE_PNX | ARM_PTE_NX)
++#define ARM_PTE_WIRED (1ULL << 55)
++#define ARM_PTE_WIRED_MASK ARM_PTE_WIRED
++#define ARM_PTE_WRITEABLE (1ULL << 56)
++#define ARM_PTE_WRITEABLE_MASK ARM_PTE_WRITEABLE
++#define ARM_PTE_COMPRESSED (1ULL << 57)
++#define ARM_PTE_COMPRESSED_ALT (1ULL << 58)
++#define ARM_PTE_COMPRESSED_MASK (ARM_PTE_COMPRESSED | ARM_PTE_COMPRESSED_ALT)
++#define ARM_PTE_IS_COMPRESSED(pte, ptep) \
++    (((pte) & ~ARM_PTE_COMPRESSED_ALT) == ARM_PTE_COMPRESSED)
++
++#define ARM_TTE_BLOCK_AP(x) ARM_PTE_AP(x)
++#define ARM_TTE_BLOCK_APMASK ARM_PTE_APMASK
++#define ARM_TTE_BLOCK_NX ARM_PTE_NX
++#define ARM_TTE_BLOCK_NX_MASK ARM_PTE_NX
++#else
+ /*
+  * ARM 2-level Page Table support
+  */
+@@ -902,6 +1004,8 @@
+ #define ARM_LARGE_PAGE_SIZE    (64*1024)      /* 64KB */
+ #define ARM_SECTION_SIZE       (1024*1024)    /* 1MB */
+ #define ARM_SUPERSECTION_SIZE  (16*1024*1024) /* 16MB */
++
++#endif
+ 
+ #define TLBI_ADDR_SHIFT (12)
+ #define TLBI_ADDR_SIZE  (20)
+diff --git a/osfmk/arm/start.s b/osfmk/arm/start.s
+--- a/osfmk/arm/start.s
++++ b/osfmk/arm/start.s
+@@ -71,6 +71,8 @@
+ 	.align 12
+ 
+ 	.align 2
++	.globl EXT(arm32_lpae_resume_page)
++LEXT(arm32_lpae_resume_page)
+ 	.globl EXT(resume_idle_cpu)
+ LEXT(resume_idle_cpu)
+ 	// r0 set to BootArgs phys address
+@@ -424,6 +426,12 @@
+ 
+ 	bic		r11, r11, #SCTLR_ALIGN				// force off alignment exceptions
+ 	mov		r7, #(SCTLR_AFE|SCTLR_TRE)			// Access flag, TEX remap
++#if defined(ARM_CORTEX_A53)
++	mrc		p15, 0, r5, c2, c0, 2
++	tst		r5, #(1 << 31)
++	bicne		r11, r11, #(SCTLR_AFE|SCTLR_TRE)
++	movne		r7, #0
++#endif
+ 	orr		r7, r7, #(SCTLR_HIGHVEC | SCTLR_ICACHE | SCTLR_PREDIC)
+ 	orr		r7, r7, #(SCTLR_DCACHE | SCTLR_ENABLE)
+ #if  (__ARM_ENABLE_SWAP__ == 1)
+@@ -490,6 +498,39 @@
+ 
+ 	mov		r7, #0								// Set stack frame 0
+ 	bx		lr
++
++// Enter through the current short root using the identity alias of this page.
++#if defined(ARM_CORTEX_A53)
++	.align 2
++	.globl EXT(arm32_lpae_switch)
++LEXT(arm32_lpae_switch)
++	// r0 is the resume root state PA, r1 is its VA, r2 is the virtual continuation.
++	cpsid if
++	dsb sy
++	mrc p15, 0, r12, c1, c0, 0
++	bic r12, r12, #SCTLR_ENABLE
++	mcr p15, 0, r12, c1, c0, 0
++	isb
++	mov r3, r0
++	ldr r0, [r3, #ARM_LPAE_RESET_TTBCR]
++	ARM_LPAE_LOAD_RESUME_ROOTS r3, r0, r12, r0
++	mrc p15, 0, r12, c1, c0, 0
++	bic r12, r12, #(SCTLR_TRE | SCTLR_AFE)
++	orr r12, r12, #SCTLR_ENABLE
++	mcr p15, 0, r0, c8, c7, 0
++	dsb sy
++	mcr p15, 0, r12, c1, c0, 0
++	isb
++	bx r2
++
++	.globl EXT(arm32_lpae_switch_virtual)
++LEXT(arm32_lpae_switch_virtual)
++	ARM_LPAE_LOAD_KERNEL_ROOTS r1, r2, r3
++	bx lr
++#endif
++
++	.globl EXT(arm32_lpae_resume_end)
++LEXT(arm32_lpae_resume_end)
+ 
+ LOAD_ADDR_GEN_DEF(arm_init)
+ #if defined(ARM_CORTEX_A53)
+diff --git a/osfmk/arm/trap.c b/osfmk/arm/trap.c
+--- a/osfmk/arm/trap.c
++++ b/osfmk/arm/trap.c
+@@ -293,6 +293,22 @@
+ 	thread->machine.recover = 0;
+ 
+ 	status = regs->fsr & FSR_MASK;
++	if (regs->fsr & FSR_LONG_FORMAT) {
++		const unsigned int fsc = regs->fsr & FSR_LONG_STATUS_MASK;
++		if (fsc >= FSR_LONG_TRANSLATION_FIRST && fsc <= FSR_LONG_TRANSLATION_LAST) {
++			status = FSR_PFAULT;
++		} else if (fsc >= FSR_LONG_ACCESS_FIRST && fsc <= FSR_LONG_ACCESS_LAST) {
++			status = FSR_PACCESS;
++		} else if (fsc >= FSR_LONG_PERMISSION_FIRST && fsc <= FSR_LONG_PERMISSION_LAST) {
++			status = FSR_PPERM;
++		} else if (fsc == FSR_LONG_ALIGN) {
++			status = FSR_ALIGN;
++		} else if (fsc == FSR_LONG_DEBUG) {
++			status = FSR_DEBUG;
++		} else {
++			status = 0;
++		}
++	}
+ 	spsr = regs->cpsr;
+ 
+ 	/* The DSFR/IFSR.ExT bit indicates "IMPLEMENTATION DEFINED" classification.
+diff --git a/osfmk/device/iokit_rpc.c b/osfmk/device/iokit_rpc.c
+--- a/osfmk/device/iokit_rpc.c
++++ b/osfmk/device/iokit_rpc.c
+@@ -63,6 +63,9 @@
+ #endif
+ #if defined(__arm__) || defined(__arm64__)
+ #include <arm/pmap.h>
++#if defined(ARM32_LPAE)
++#include <arm/arm_lpae_bootstrap.h>
++#endif
+ #endif
+ #include <IOKit/IOKitServer.h>
+ 
+@@ -617,6 +620,13 @@
+ 		}
+ 	}
+ 	return highest;
++#elif defined(ARM32_LPAE)
++	uint64_t end = (uint64_t)gPhysBase + gPhysSize;
++	if (arm_lpae_managed_outside_count != 0) {
++		const struct arm_lpae_phys_range *last = &arm_lpae_managed_outside_memory[arm_lpae_managed_outside_count - 1];
++		end = MAX(end, last->base + last->size);
++	}
++	return atop_64(end - 1);
+ #elif __arm__ || __arm64__
+ 	return 0;
+ #else
+diff --git a/osfmk/kdp/ml/arm/kdp_vm.c b/osfmk/kdp/ml/arm/kdp_vm.c
+--- a/osfmk/kdp/ml/arm/kdp_vm.c
++++ b/osfmk/kdp/ml/arm/kdp_vm.c
+@@ -50,18 +50,16 @@
+ boolean_t       kdp_trans_off;
+ boolean_t       kdp_read_io = 0;
+ 
+-pmap_paddr_t    kdp_vtophys(pmap_t pmap, vm_offset_t va);
++addr64_t        kdp_vtophys(pmap_t pmap, vm_offset_t va);
+ 
+ /*
+  * kdp_vtophys
+  */
+-pmap_paddr_t
++addr64_t
+ kdp_vtophys(
+ 	pmap_t pmap,
+ 	vm_offset_t va)
+ {
+-	pmap_paddr_t    pa;
+-
+ 	/* Ensure that the provided va resides within the provided pmap range. */
+ 	if (!pmap || ((pmap != kernel_pmap) && ((va < pmap->min) || (va >= pmap->max)))) {
+ #ifdef KDP_VTOPHYS_DEBUG
+@@ -73,8 +71,8 @@
+ 		return 0;   /* Just return if no translation */
+ 	}
+ 
+-	pa = pmap_find_pa(pmap, va);  /* Get the physical address */
+-	return pa;
++	const ppnum_t page = pmap_find_phys(pmap, va);
++	return page != 0 ? ptoa_64(page) | (va & PAGE_MASK) : 0;
+ }
+ 
+ /*
+@@ -131,7 +129,7 @@
+ 			}
+ 
+ 			/* Attempt to ensure that there are valid translations for src and dst. */
+-			if (!kdp_read_io && ((!pmap_valid_address(cur_phys_dst)) || (!pmap_valid_address(cur_phys_src)))) {
++			if (!kdp_read_io && ((!pmap_valid_page((ppnum_t)atop_64(cur_phys_dst))) || (!pmap_valid_page((ppnum_t)atop_64(cur_phys_src))))) {
+ 				goto exit;
+ 			}
+ 
+@@ -166,7 +164,7 @@
+ mach_vm_size_t
+ kdp_machine_phys_read(kdp_readphysmem64_req_t *rq, caddr_t dst, uint16_t lcpu __unused)
+ {
+-	mach_vm_address_t src = rq->address;
++	addr64_t          src = rq->address;
+ 	mach_vm_size_t    len = rq->nbytes;
+ 
+ 	addr64_t        cur_virt_dst;
+@@ -239,7 +237,7 @@
+ 
+ 		/* Attempt to ensure that there are valid translations for src and dst. */
+ 		/* No support for enabling writes for an invalid translation at the moment. */
+-		if ((!pmap_valid_address(cur_phys_dst)) || (!pmap_valid_address(cur_phys_src))) {
++		if ((!pmap_valid_page((ppnum_t)atop_64(cur_phys_dst))) || (!pmap_valid_page((ppnum_t)atop_64(cur_phys_src)))) {
+ 			goto exit;
+ 		}
+ 
+diff --git a/osfmk/kern/kern_stackshot.c b/osfmk/kern/kern_stackshot.c
+--- a/osfmk/kern/kern_stackshot.c
++++ b/osfmk/kern/kern_stackshot.c
+@@ -94,7 +94,11 @@
+ /* indicate to the compiler that some accesses are unaligned */
+ typedef uint64_t unaligned_u64 __attribute__((aligned(1)));
+ 
++#if !defined(__arm__)
+ extern addr64_t kdp_vtophys(pmap_t pmap, addr64_t va);
++#else
++#include <arm/caches_internal.h>
++#endif
+ 
+ int kdp_snapshot                            = 0;
+ static kern_return_t stack_snapshot_ret     = 0;
+@@ -220,7 +224,7 @@
+  * to fault data in if requested and it is not resident. Populates thread_trace_flags if requested
+  * as well.
+  */
+-vm_offset_t kdp_find_phys(vm_map_t map, vm_offset_t target_addr, boolean_t try_fault, uint32_t *kdp_fault_results);
++addr64_t kdp_find_phys(vm_map_t map, vm_offset_t target_addr, boolean_t try_fault, uint32_t *kdp_fault_results);
+ 
+ static long _stackshot_strlen(const char *s, size_t maxlen);    /* -1 if no \0 before fault or maxlen */
+ static size_t _stackshot_strlcpy(char *dst, const char *src, size_t maxlen);
+@@ -1992,7 +1996,7 @@
+ struct _stackshot_backtrace_context {
+ 	vm_map_t sbc_map;
+ 	vm_offset_t sbc_prev_page;
+-	vm_offset_t sbc_prev_kva;
++	addr64_t sbc_prev_pa;
+ 	uint32_t sbc_flags;
+ 	bool sbc_allow_faulting;
+ };
+@@ -2012,12 +2016,12 @@
+ 	}
+ 
+ 	vm_offset_t src_page = src & ~map_page_mask;
+-	vm_offset_t src_kva = 0;
++	addr64_t src_pa;
+ 
+ 	if (src_page != ctx->sbc_prev_page) {
+ 		uint32_t res = 0;
+ 		uint32_t flags = 0;
+-		vm_offset_t src_pa = kdp_find_phys(ctx->sbc_map, src,
++		src_pa = kdp_find_phys(ctx->sbc_map, src,
+ 		    ctx->sbc_allow_faulting, &res);
+ 
+ 		flags |= (res & KDP_FAULT_RESULT_PAGED_OUT) ? kThreadTruncatedBT : 0;
+@@ -2028,13 +2032,18 @@
+ 			return EFAULT;
+ 		}
+ 
+-		src_kva = phystokv(src_pa);
+ 		ctx->sbc_prev_page = src_page;
+-		ctx->sbc_prev_kva = (src_kva & ~map_page_mask);
++		ctx->sbc_prev_pa = src_pa & ~(addr64_t)map_page_mask;
+ 	} else {
+-		src_kva = ctx->sbc_prev_kva + (src & map_page_mask);
+-	}
+-
++		src_pa = ctx->sbc_prev_pa + (src & map_page_mask);
++	}
++
++#if defined(ARM32_LPAE)
++	if (arm_physmap_span(src_pa) == 0) {
++		return copypv(src_pa, (uintptr_t)dst, size, cppvPsrc | cppvKmap) == KERN_SUCCESS ? 0 : EFAULT;
++	}
++#endif
++	vm_offset_t src_kva = phystokv(src_pa);
+ #if KASAN
+ 	kasan_notify_address(src_kva, size);
+ #endif
+@@ -2259,7 +2268,7 @@
+ 			.sbc_map = task->map,
+ 			.sbc_allow_faulting = stack_enable_faulting,
+ 			.sbc_prev_page = -1,
+-			.sbc_prev_kva = -1,
++			.sbc_prev_pa = 0,
+ 		};
+ 		struct backtrace_control ctl = {
+ 			.btc_user_thread = thread,
+@@ -3375,17 +3384,22 @@
+  * Returns the physical address of the specified map:target address,
+  * using the kdp fault path if requested and the page is not resident.
+  */
+-vm_offset_t
++addr64_t
+ kdp_find_phys(vm_map_t map, vm_offset_t target_addr, boolean_t try_fault, uint32_t *kdp_fault_results)
+ {
+-	vm_offset_t cur_phys_addr;
++	addr64_t cur_phys_addr;
+ 
+ 	if (map == VM_MAP_NULL) {
+ 		return 0;
+ 	}
+ 
++#if defined(__arm__)
++	const ppnum_t pn = pmap_find_phys(map->pmap, target_addr);
++	cur_phys_addr = pn != 0 ? ptoa_64(pn) | (target_addr & PAGE_MASK) : 0;
++#else
+ 	cur_phys_addr = kdp_vtophys(map->pmap, target_addr);
+-	if (!pmap_valid_page((ppnum_t) atop(cur_phys_addr))) {
++#endif
++	if (!pmap_valid_page((ppnum_t) atop_64(cur_phys_addr))) {
+ 		if (!try_fault || fault_stats.sfs_stopped_faulting) {
+ 			if (kdp_fault_results) {
+ 				*kdp_fault_results |= KDP_FAULT_RESULT_PAGED_OUT;
+@@ -3411,7 +3425,7 @@
+ 
+ 		cur_phys_addr += (target_addr & effective_page_mask);
+ 
+-		if (!pmap_valid_page((ppnum_t) atop(cur_phys_addr))) {
++		if (!pmap_valid_page((ppnum_t) atop_64(cur_phys_addr))) {
+ 			if (kdp_fault_results) {
+ 				*kdp_fault_results |= (KDP_FAULT_RESULT_TRIED_FAULT | KDP_FAULT_RESULT_PAGED_OUT);
+ 			}
+@@ -3428,7 +3442,7 @@
+ 		/*
+ 		 * This check is done in kdp_lightweight_fault for the fault path.
+ 		 */
+-		unsigned int cur_wimg_bits = pmap_cache_attributes((ppnum_t) atop(cur_phys_addr));
++		unsigned int cur_wimg_bits = pmap_cache_attributes((ppnum_t) atop_64(cur_phys_addr));
+ 
+ 		if ((cur_wimg_bits & VM_WIMG_MASK) != VM_WIMG_DEFAULT) {
+ 			return 0;
+@@ -3467,7 +3481,12 @@
+ 		if (validated == 0) {
+ 			valid_from = i;
+ 			phys_src = kdp_find_phys(map, addr + i, try_fault, kdp_fault_results);
++#if defined(ARM32_LPAE)
++			const ppnum_t dst_page = pmap_find_phys(kernel_pmap, (vm_offset_t)&buf[i]);
++			phys_dest = dst_page != 0 ? ptoa_64(dst_page) | ((vm_offset_t)&buf[i] & PAGE_MASK) : 0;
++#else
+ 			phys_dest = kvtophys((vm_offset_t)&buf[i]);
++#endif
+ 			uint64_t src_rem = effective_page_size - (phys_src & effective_page_mask);
+ 			uint64_t dst_rem = PAGE_SIZE - (phys_dest & PAGE_MASK);
+ 			if (phys_src && phys_dest) {
+@@ -3533,7 +3552,12 @@
+ 
+ 	while (rem) {
+ 		uint64_t phys_src = kdp_find_phys(map, uaddr, try_fault, kdp_fault_results);
++#if defined(ARM32_LPAE)
++		const ppnum_t dst_page = pmap_find_phys(kernel_pmap, (vm_offset_t)kvaddr);
++		uint64_t phys_dest = dst_page != 0 ? ptoa_64(dst_page) | ((vm_offset_t)kvaddr & PAGE_MASK) : 0;
++#else
+ 		uint64_t phys_dest = kvtophys((vm_offset_t)kvaddr);
++#endif
+ 		uint64_t src_rem = effective_page_size - (phys_src & effective_page_mask);
+ 		uint64_t dst_rem = PAGE_SIZE - (phys_dest & PAGE_MASK);
+ 		size_t cur_size = (uint32_t) MIN(src_rem, dst_rem);
+@@ -3545,6 +3569,19 @@
+ 			 * On arm devices the panic buffer is mapped as device memory and doesn't allow
+ 			 * unaligned accesses. To prevent these, we copy over bytes individually here.
+ 			 */
++#if defined(ARM32_LPAE)
++			if (panic_stackshot && arm_physmap_span(phys_src) == 0) {
++				uint8_t bytes[128];
++				for (size_t copied = 0; copied < cur_size;) {
++					size_t count = MIN(sizeof(bytes), cur_size - copied);
++					if (copypv(phys_src + copied, (uintptr_t)bytes, count, cppvPsrc | cppvKmap) != KERN_SUCCESS) {
++						return FALSE;
++					}
++					stackshot_memcpy(kvaddr + copied, bytes, count);
++					copied += count;
++				}
++			} else
++#endif
+ 			if (panic_stackshot) {
+ 				stackshot_memcpy(kvaddr, (const void *)phystokv(phys_src), cur_size);
+ 			} else
+diff --git a/osfmk/vm/vm_apple_protect.c b/osfmk/vm/vm_apple_protect.c
+--- a/osfmk/vm/vm_apple_protect.c
++++ b/osfmk/vm/vm_apple_protect.c
+@@ -51,6 +51,7 @@
+ #include <ipc/ipc_port.h>
+ #include <ipc/ipc_space.h>
+ 
++#include <vm/pmap.h>
+ #include <vm/vm_fault.h>
+ #include <vm/vm_map.h>
+ #include <vm/vm_pageout.h>
+@@ -371,6 +372,10 @@
+ 	src_page_object = VM_OBJECT_NULL;
+ 	upl = NULL;
+ 	upl_pl = NULL;
++#if defined(ARM32_LPAE)
++	// The decrypt callback may block, so use ordinary kernel VA for its buffers.
++	char *page_buffers = kalloc_data(2 * PAGE_SIZE, Z_WAITOK | Z_NOFAIL);
++#endif
+ 	fault_info = *((struct vm_object_fault_info *)(uintptr_t)mo_fault_info);
+ 	fault_info.stealth = TRUE;
+ 	fault_info.io_sync = FALSE;
+@@ -508,11 +513,19 @@
+ 		    upl_phys_page(upl_pl, (int)(cur_offset / PAGE_SIZE));
+ 		assert(dst_pnum != 0);
+ 
++#if defined(ARM32_LPAE)
++		const addr64_t src_pa = ptoa_64(VM_PAGE_GET_PHYS_PAGE(src_page));
++		const addr64_t dst_pa = ptoa_64(dst_pnum);
++		src_vaddr = (vm_offset_t)page_buffers;
++		dst_vaddr = src_vaddr + PAGE_SIZE;
++		copypv(src_pa, src_vaddr, PAGE_SIZE, cppvPsrc | cppvKmap);
++#else
+ 		src_vaddr = (vm_map_offset_t)
+ 		    phystokv((pmap_paddr_t)VM_PAGE_GET_PHYS_PAGE(src_page)
+ 		        << PAGE_SHIFT);
+ 		dst_vaddr = (vm_map_offset_t)
+ 		    phystokv((pmap_paddr_t)dst_pnum << PAGE_SHIFT);
++#endif
+ 
+ 		src_page_object = VM_PAGE_OBJECT(src_page);
+ 
+@@ -645,6 +658,11 @@
+ 			 */
+ 			retval = KERN_ABORTED;
+ 		}
++#if defined(ARM32_LPAE)
++		if (!ret) {
++			copypv(dst_vaddr, dst_pa, PAGE_SIZE, cppvPsnk | cppvKmap);
++		}
++#endif
+ 
+ 		assert(VM_PAGE_OBJECT(src_page) == src_page_object);
+ 		assert(src_page->vmp_busy);
+@@ -669,6 +687,9 @@
+ 	}
+ 
+ done:
++#if defined(ARM32_LPAE)
++	kfree_data(page_buffers, 2 * PAGE_SIZE);
++#endif
+ 	if (upl != NULL) {
+ 		/* clean up the UPL */
+ 
+diff --git a/osfmk/vm/vm_fault.c b/osfmk/vm/vm_fault.c
+--- a/osfmk/vm/vm_fault.c
++++ b/osfmk/vm/vm_fault.c
+@@ -2977,11 +2977,14 @@
+ 		if (panic_on_cs_killed &&
+ 		    object->object_is_shared_cache) {
+ 			char *tainted_contents;
+-			vm_map_offset_t src_vaddr;
+-			src_vaddr = (vm_map_offset_t) phystokv((pmap_paddr_t)VM_PAGE_GET_PHYS_PAGE(m) << PAGE_SHIFT);
++			const addr64_t src_pa = ptoa_64(VM_PAGE_GET_PHYS_PAGE(m));
+ 			tainted_contents = kalloc_data(PAGE_SIZE, Z_WAITOK);
+-			bcopy((const char *)src_vaddr, tainted_contents, PAGE_SIZE);
+-			printf("CODE SIGNING: tainted page %p phys 0x%x phystokv 0x%llx copied to %p\n", m, VM_PAGE_GET_PHYS_PAGE(m), (uint64_t)src_vaddr, tainted_contents);
++			if (copypv(src_pa, (uintptr_t)tainted_contents, PAGE_SIZE, cppvPsrc | cppvKmap) == KERN_SUCCESS) {
++				printf("CODE SIGNING: tainted page %p PA 0x%llx copied to %p\n",
++				    m, src_pa, tainted_contents);
++			} else {
++				kfree_data(tainted_contents, PAGE_SIZE);
++			}
+ 			panic("CODE SIGNING: process %d[%s]: "
+ 			    "rejecting invalid page (phys#0x%x) at address 0x%llx "
+ 			    "from offset 0x%llx in file \"%s%s%s\" "
+@@ -7254,7 +7257,7 @@
+ }
+ #endif  /* VM_FAULT_CLASSIFY */
+ 
+-vm_offset_t
++addr64_t
+ kdp_lightweight_fault(vm_map_t map, vm_offset_t cur_target_addr)
+ {
+ 	vm_map_entry_t  entry;
+@@ -7342,7 +7345,7 @@
+ 				return 0;
+ 			}
+ 
+-			return ptoa(VM_PAGE_GET_PHYS_PAGE(m));
++			return ptoa_64(VM_PAGE_GET_PHYS_PAGE(m));
+ 		}
+ 
+ 		compressor_external_state = VM_EXTERNAL_STATE_UNKNOWN;
+@@ -7820,9 +7823,7 @@
+ 	vm_page_t       page)
+ {
+ 	uint64_t        *buffer = NULL;
+-	addr64_t        buffer_paddr;
+ 	addr64_t        page_paddr;
+-	extern void     bcopy_phys(addr64_t from, addr64_t to, vm_size_t bytes);
+ 	uint_t          size = MIN(vm_map_page_size(current_map()), PAGE_SIZE);
+ 
+ 	/*
+@@ -7832,8 +7833,7 @@
+ 	    size, size - 1, KMA_KOBJECT, VM_KERN_MEMORY_DIAG) != KERN_SUCCESS) {
+ 		return NULL;
+ 	}
+-	buffer_paddr = kvtophys((vm_offset_t)buffer);
+-	page_paddr = ptoa(VM_PAGE_GET_PHYS_PAGE(page));
++	page_paddr = ptoa_64(VM_PAGE_GET_PHYS_PAGE(page));
+ 
+ 	/* adjust the page start address if we need only 4K of a 16K page */
+ 	if (size < PAGE_SIZE) {
+@@ -7841,7 +7841,10 @@
+ 		page_paddr += subpage_start;
+ 	}
+ 
+-	bcopy_phys(page_paddr, buffer_paddr, size);
++	if (copypv(page_paddr, (uintptr_t)buffer, size, cppvPsrc | cppvKmap) != KERN_SUCCESS) {
++		kmem_free(kernel_map, (vm_offset_t)buffer, size);
++		return NULL;
++	}
+ 	return buffer;
+ }
+ 
+diff --git a/osfmk/vm/vm_fault.h b/osfmk/vm/vm_fault.h
+--- a/osfmk/vm/vm_fault.h
++++ b/osfmk/vm/vm_fault.h
+@@ -191,7 +191,7 @@
+ 	boolean_t *need_retry,
+ 	int *type_of_fault);
+ 
+-extern vm_offset_t kdp_lightweight_fault(
++extern addr64_t kdp_lightweight_fault(
+ 	vm_map_t map,
+ 	vm_offset_t cur_target_addr);
+ 
+diff --git a/osfmk/vm/vm_pageout.c b/osfmk/vm/vm_pageout.c
+--- a/osfmk/vm/vm_pageout.c
++++ b/osfmk/vm/vm_pageout.c
+@@ -97,6 +97,9 @@
+ #include <machine/commpage.h>
+ 
+ #include <vm/pmap.h>
++#if defined(ARM32_LPAE)
++#include <arm/caches_internal.h>
++#endif
+ #include <vm/vm_compressor_pager.h>
+ #include <vm/vm_fault.h>
+ #include <vm/vm_map_internal.h>
+@@ -9047,7 +9050,7 @@
+ 				return KERN_INVALID_ADDRESS;
+ 			}
+ 
+-			if (((offset + object->vo_shadow_offset) + size) >= (vm_object_offset_t)max_valid_dma_address) {
++			if (size > max_valid_dma_address - (offset + object->vo_shadow_offset)) {
+ 				return KERN_INVALID_ADDRESS;
+ 			}
+ 		}
+@@ -9983,11 +9986,15 @@
+ 	int                     i;
+ 
+ 	if (page != VM_PAGE_NULL && *size == PAGE_SIZE) {
+-		/* use permanent 1-to-1 kernel mapping of physical memory ? */
+-		*address = (vm_map_offset_t)
+-		    phystokv((pmap_paddr_t)VM_PAGE_GET_PHYS_PAGE(page) << PAGE_SHIFT);
+-		*need_unmap = FALSE;
+-		return KERN_SUCCESS;
++		const uint64_t pa = ptoa_64(VM_PAGE_GET_PHYS_PAGE(page));
++#if defined(ARM32_LPAE)
++		if (arm_physmap_span(pa) != 0)
++#endif
++		{
++			*address = phystokv((pmap_paddr_t)pa);
++			*need_unmap = FALSE;
++			return KERN_SUCCESS;
++		}
+ 
+ 		assert(page->vmp_busy);
+ 		/*
+@@ -10049,8 +10056,6 @@
+ 			}
+ 			vm_paging_page_inuse[i] = TRUE;
+ 			simple_unlock(&vm_paging_lock);
+-
+-			page->vmp_pmapped = TRUE;
+ 
+ 			/*
+ 			 * Keep the VM object locked over the PMAP_ENTER
+@@ -10066,7 +10071,19 @@
+ 			    0,
+ 			    TRUE,
+ 			    kr);
+-			assert(kr == KERN_SUCCESS);
++			if (kr != KERN_SUCCESS) {
++				simple_lock(&vm_paging_lock, &vm_pageout_lck_grp);
++				vm_paging_page_inuse[i] = FALSE;
++				if (vm_paging_page_waiter) {
++					thread_wakeup(&vm_paging_page_waiter);
++				}
++				simple_unlock(&vm_paging_lock);
++				*address = 0;
++				*size = 0;
++				*need_unmap = FALSE;
++				return kr;
++			}
++			page->vmp_pmapped = TRUE;
+ 			vm_paging_objects_mapped++;
+ 			vm_paging_pages_mapped++;
+ 			*address = page_map_offset;
+diff --git a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
+--- a/osfmk/vm/vm_resident.c
++++ b/osfmk/vm/vm_resident.c
+@@ -1346,7 +1346,7 @@
+ 	p->vmp_error = true;
+ 	p->vmp_unusual = true;
+ 	vm_page_queue_enter(&vm_page_queue_retired, p, vmp_pageq);
+-	printf("To be retired at boot: page at 0x%llx\n", (long long)ptoa(VM_PAGE_GET_PHYS_PAGE(p)));
++	printf("To be retired at boot: page at 0x%llx\n", (long long)ptoa_64(VM_PAGE_GET_PHYS_PAGE(p)));
+ }
+ #endif /* defined(__arm64__) */
+ 
+@@ -1763,7 +1763,7 @@
+ 	lck_mtx_unlock(&vm_page_queue_free_lock);
+ 
+ 	vm_object_lock(retired_pages_object);
+-	vm_page_insert_wired(m, retired_pages_object, ptoa(VM_PAGE_GET_PHYS_PAGE(m)), VM_KERN_MEMORY_RETIRED);
++	vm_page_insert_wired(m, retired_pages_object, ptoa_64(VM_PAGE_GET_PHYS_PAGE(m)), VM_KERN_MEMORY_RETIRED);
+ 	vm_object_unlock(retired_pages_object);
+ 	pmap_retire_page(VM_PAGE_GET_PHYS_PAGE(m));
+ }
+@@ -3030,7 +3030,7 @@
+ 	} else {
+ 		lck_mtx_unlock(&vm_page_queue_free_lock);
+ 
+-		if (cpm_allocate(PAGE_SIZE, &mem, atop(PPNUM_MAX), 0, FALSE, KMA_LOMEM) != KERN_SUCCESS) {
++		if (cpm_allocate(PAGE_SIZE, &mem, max_valid_low_ppnum - 1, 0, FALSE, KMA_LOMEM) != KERN_SUCCESS) {
+ 			lck_mtx_lock_spin(&vm_page_queue_free_lock);
+ 			vm_lopages_allocated_cpm_failed++;
+ 			lck_mtx_unlock(&vm_page_queue_free_lock);
+@@ -10021,7 +10021,7 @@
+ 		p->vmp_q_state = VM_PAGE_IS_WIRED;
+ 		p->vmp_wire_count++;
+ 		vm_page_unlock_queues();
+-		vm_page_insert_wired(p, retired_pages_object, ptoa(VM_PAGE_GET_PHYS_PAGE(p)), VM_KERN_MEMORY_RETIRED);
++		vm_page_insert_wired(p, retired_pages_object, ptoa_64(VM_PAGE_GET_PHYS_PAGE(p)), VM_KERN_MEMORY_RETIRED);
+ 		vm_object_unlock(retired_pages_object);
+ 		pmap_retire_page(VM_PAGE_GET_PHYS_PAGE(p));
+ 		vm_object_lock(retired_pages_object);
+diff --git a/osfmk/vm/vm_shared_region_pager.c b/osfmk/vm/vm_shared_region_pager.c
+--- a/osfmk/vm/vm_shared_region_pager.c
++++ b/osfmk/vm/vm_shared_region_pager.c
+@@ -49,6 +49,12 @@
+ #include <ipc/ipc_port.h>
+ #include <ipc/ipc_space.h>
+ 
++#include <vm/pmap.h>
++#if defined(ARM32_LPAE)
++#include <arm/caches_internal.h>
++#include <kern/cpu_number.h>
++#include <arm/misc_protos.h>
++#endif
+ #include <vm/memory_object.h>
+ #include <vm/vm_kern.h>
+ #include <vm/vm_fault.h>
+@@ -502,7 +508,10 @@
+ 	unsigned int            pl_count;
+ 	vm_object_t             src_top_object, src_page_object, dst_object;
+ 	kern_return_t           kr, retval;
+-	vm_offset_t             src_vaddr, dst_vaddr;
++	vm_offset_t             dst_vaddr;
++#if !defined(ARM32_LPAE)
++	vm_offset_t             src_vaddr;
++#endif
+ 	vm_offset_t             cur_offset;
+ 	vm_offset_t             offset_in_page;
+ 	kern_return_t           error_code;
+@@ -659,20 +668,29 @@
+ 		    upl_phys_page(upl_pl, (int)(cur_offset / PAGE_SIZE));
+ 		assert(dst_pnum != 0);
+ 
++#if defined(ARM32_LPAE)
++		const uint64_t src_pa = ptoa_64(VM_PAGE_GET_PHYS_PAGE(src_page));
++		const uint64_t dst_pa = ptoa_64(dst_pnum);
++#else
+ 		src_vaddr = (vm_map_offset_t)
+ 		    phystokv((pmap_paddr_t)VM_PAGE_GET_PHYS_PAGE(src_page)
+ 		        << PAGE_SHIFT);
+ 		dst_vaddr = (vm_map_offset_t)
+ 		    phystokv((pmap_paddr_t)dst_pnum << PAGE_SHIFT);
++#endif
+ 		src_page_object = VM_PAGE_OBJECT(src_page);
+ 
+ 		/*
+ 		 * Validate the original page...
+ 		 */
+ 		if (src_page_object->code_signed) {
++#if defined(ARM32_LPAE)
++			vm_page_validate_cs(src_page, PAGE_SIZE, 0);
++#else
+ 			vm_page_validate_cs_mapped(
+ 				src_page, PAGE_SIZE, 0,
+ 				(const void *) src_vaddr);
++#endif
+ 		}
+ 		/*
+ 		 * ... and transfer the results to the destination page.
+@@ -696,6 +714,19 @@
+ 		assert(src_page_object->paging_in_progress > 0);
+ 		vm_object_unlock(src_page_object);
+ 
++#if defined(ARM32_LPAE)
++		bcopy_phys(src_pa, dst_pa, PAGE_SIZE);
++		const bool temporary_dst = arm_physmap_span(dst_pa) == 0;
++		unsigned int dst_window = 0;
++		if (temporary_dst) {
++			mp_disable_preemption();
++			dst_window = pmap_map_cpu_windows_copy(dst_pnum, VM_PROT_READ | VM_PROT_WRITE,
++			    pmap_cache_attributes(dst_pnum));
++			dst_vaddr = pmap_cpu_windows_copy_addr(cpu_number(), dst_window);
++		} else {
++			dst_vaddr = phystokv((pmap_paddr_t)dst_pa);
++		}
++#endif
+ 		/*
+ 		 * Process the original contents of the source page
+ 		 * into the destination page.
+@@ -709,10 +740,12 @@
+ 
+ 			chunk_offset = offset + cur_offset + offset_in_page;
+ 
++#if !defined(ARM32_LPAE)
+ 			bcopy((const char *)(src_vaddr +
+ 			    offset_in_page),
+ 			    (char *)(dst_vaddr + offset_in_page),
+ 			    PAGE_SIZE_FOR_SR_SLIDE);
++#endif
+ 
+ 			offset_in_backing_object = (chunk_offset +
+ 			    pager->srp_backing_offset);
+@@ -777,6 +810,12 @@
+ 			shared_region_pager_slid++;
+ 		}
+ 
++#if defined(ARM32_LPAE)
++		if (temporary_dst) {
++			pmap_unmap_cpu_windows_copy(dst_window);
++			mp_enable_preemption();
++		}
++#endif
+ 		assert(VM_PAGE_OBJECT(src_page) == src_page_object);
+ 		assert(src_page->vmp_busy);
+ 		assert(src_page_object->paging_in_progress > 0);
+diff --git a/pexpert/pexpert/arm/board_config.h b/pexpert/pexpert/arm/board_config.h
+--- a/pexpert/pexpert/arm/board_config.h
++++ b/pexpert/pexpert/arm/board_config.h
+@@ -7,6 +7,7 @@
+ 
+ #if defined(ARM_BOARD_CONFIG_SC9832E)
+ #define ARM_CORTEX_A53 1
++#define ARM32_LPAE 1
+ #define MAX_CPUS 4
+ #define MAX_CPU_CLUSTERS 1
+ #define MAX_CPU_CLUSTER_PHY_ID 0

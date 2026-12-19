@@ -1,0 +1,64 @@
+diff --git a/bsd/sys/vnode.h b/bsd/sys/vnode.h
+--- a/bsd/sys/vnode.h
++++ b/bsd/sys/vnode.h
+@@ -2021,6 +2021,12 @@
+ errno_t vnode_lookup(const char *path, int flags, vnode_t *vpp, vfs_context_t ctx);
+ 
+ #ifdef KERNEL_PRIVATE
++int mkdir1at(vfs_context_t ctx, user_addr_t path, struct vnode_attr *vap,
++    int fd, enum uio_seg segflg);
++int renameat_internal(vfs_context_t ctx, int fromfd, user_addr_t from,
++    int tofd, user_addr_t to, int segflg, u_int flags);
++int unlink1(vfs_context_t ctx, vnode_t start_dvp, user_addr_t path,
++    enum uio_seg segflg, int flags);
+ /*!
+  *  @function vnode_lookup starting from a directory vnode (only if path is relative)
+  *  @abstract Convert a path into a vnode.
+diff --git a/bsd/vfs/vfs_syscalls.c b/bsd/vfs/vfs_syscalls.c
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -8319,7 +8319,7 @@
+  * or both not be directories.  If target is a directory, it must be empty.
+  */
+ /* ARGSUSED */
+-static int
++int
+ renameat_internal(vfs_context_t ctx, int fromfd, user_addr_t from,
+     int tofd, user_addr_t to, int segflg, u_int uflags)
+ {
+@@ -9101,7 +9101,7 @@
+  *	vn_create:???
+  */
+ /* ARGSUSED */
+-static int
++int
+ mkdir1at(vfs_context_t ctx, user_addr_t path, struct vnode_attr *vap, int fd,
+     enum uio_seg segflg)
+ {
+diff --git a/config/BSDKernel.exports b/config/BSDKernel.exports
+--- a/config/BSDKernel.exports
++++ b/config/BSDKernel.exports
+@@ -431,6 +431,7 @@
+ _microtime
+ _microuptime
+ _minphys
++_mkdir1at
+ _msleep
+ _msleep0
+ _nanotime
+@@ -509,6 +510,7 @@
+ _proto_register_plumber
+ _proto_unregister_plumber
+ _random
++_renameat_internal
+ _selrecord
+ _selthreadclear
+ _seltrue
+@@ -630,6 +632,7 @@
+ _uiomove64
+ _unicode_combinable
+ _unicode_decomposeable
++_unlink1
+ _upl_dirty_page
+ _upl_page_present
+ _upl_valid_page

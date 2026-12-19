@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+    <key>CFBundleIdentifier</key><string>org.edk2sprd.driver.DW99Buttons</string>
+    <key>CFBundleExecutable</key><string>DW99Buttons</string>
+    <key>CFBundleName</key><string>DW99Buttons</string>
+    <key>CFBundlePackageType</key><string>KEXT</string>
+    <key>CFBundleVersion</key><string>1.0.0</string>
+    <key>OSBundleCompatibleVersion</key><string>1.0.0</string>
+    <key>OSBundleRequired</key><string>Root</string>
+    <key>OSBundleLibraries</key><dict>
+        <key>com.apple.iokit.IOHIDFamily</key><string>2.0.0</string>
+        <key>com.apple.kpi.iokit</key><string>18.0.0</string>
+        <key>com.apple.kpi.libkern</key><string>18.0.0</string>
+        <key>com.apple.kpi.mach</key><string>18.0.0</string>
+    </dict>
+    <key>IOKitPersonalities</key><dict>
+        <key>DW99 buttons</key><dict>
+            <key>CFBundleIdentifier</key><string>org.edk2sprd.driver.DW99Buttons</string>
+            <key>IOClass</key><string>DW99Buttons</string>
+            <key>IOProviderClass</key><string>IOPlatformDevice</string>
+            <key>IONameMatch</key><string>sprd,sc9832e-buttons</string>
+        </dict>
+        <key>DW99 button events</key><dict>
+            <key>CFBundleIdentifier</key><string>com.apple.iokit.IOHIDFamily</string>
+            <key>IOClass</key><string>IOHIDEventDriver</string>
+            <key>IOProviderClass</key><string>IOHIDInterface</string>
+            <key>IOPropertyMatch</key><dict><key>Product</key><string>DW99 Buttons</string></dict>
+            <key>HIDDefaultBehavior</key><string></string>
+            <key>DeviceUsagePairs</key><array><dict>
+                <key>DeviceUsagePage</key><integer>12</integer>
+                <key>DeviceUsage</key><integer>1</integer>
+            </dict></array>
+        </dict>
+    </dict>
+</dict></plist>

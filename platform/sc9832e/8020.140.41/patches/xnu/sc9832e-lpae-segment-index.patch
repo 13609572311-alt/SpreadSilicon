@@ -1,0 +1,71 @@
+diff --git a/osfmk/arm/arm_lpae_bootstrap.h b/osfmk/arm/arm_lpae_bootstrap.h
+index a5d563a..fe9ec72 100644
+--- a/osfmk/arm/arm_lpae_bootstrap.h
++++ b/osfmk/arm/arm_lpae_bootstrap.h
+@@ -46,6 +46,43 @@ arm_lpae_import_memory_ranges(const uint32_t *words, size_t bytes,
+ 	return true;
+ }
+ 
++// Segments are immutable, sorted, disjoint and aligned to the VM page size.
++// Indexing counts only usable pages and keeps metadata dense across holes.
++static inline bool
++arm_lpae_page_index(const struct arm_lpae_phys_range *ranges, size_t count,
++    unsigned vm_shift, uint64_t physical, uint32_t *index)
++{
++	uint32_t first = 0;
++	for (size_t segment = 0; segment < count; segment++) {
++		const struct arm_lpae_phys_range *range = &ranges[segment];
++		if (physical < range->base) {
++			return false;
++		}
++		if (physical - range->base < range->size) {
++			*index = first + (uint32_t)((physical - range->base) >> vm_shift);
++			return true;
++		}
++		first += (uint32_t)(range->size >> vm_shift);
++	}
++	return false;
++}
++
++static inline bool
++arm_lpae_page_address(const struct arm_lpae_phys_range *ranges, size_t count,
++    unsigned vm_shift, uint32_t index, uint64_t *physical)
++{
++	for (size_t segment = 0; segment < count; segment++) {
++		const struct arm_lpae_phys_range *range = &ranges[segment];
++		uint32_t pages = (uint32_t)(range->size >> vm_shift);
++		if (index < pages) {
++			*physical = range->base + ((uint64_t)index << vm_shift);
++			return true;
++		}
++		index -= pages;
++	}
++	return false;
++}
++
+ struct arm_lpae_bootstrap {
+ 	arm_lpae_table_t *tables;
+ 	uint64_t table_phys;
+diff --git a/osfmk/arm/pmap.c b/osfmk/arm/pmap.c
+index c415671..38570d4 100644
+--- a/osfmk/arm/pmap.c
++++ b/osfmk/arm/pmap.c
+@@ -13573,6 +13573,18 @@ pmap_test(void)
+ 	bool overlap = !arm_lpae_import_memory_ranges(outside, sizeof(outside), available,
+ 	    sizeof(available) / sizeof(available[0]), &available_count, conflict) && available_count == 0;
+ 	T_ASSERT(imported && overlap, "Consume low and high ADT RAM ranges without aliasing the boot window");
++	bool restored = arm_lpae_import_memory_ranges(outside, sizeof(outside), available,
++	    sizeof(available) / sizeof(available[0]), &available_count, boot);
++	uint32_t page_index;
++	uint64_t page_address;
++	bool dense = restored && available_count == 2 &&
++	    arm_lpae_page_index(available, available_count, ARM_LPAE_PAGE_SHIFT, UINT64_C(0x100001020), &page_index) &&
++	    page_index == 2 &&
++	    arm_lpae_page_address(available, available_count, ARM_LPAE_PAGE_SHIFT, page_index, &page_address) &&
++	    page_address == UINT64_C(0x100001000) &&
++	    !arm_lpae_page_index(available, available_count, ARM_LPAE_PAGE_SHIFT, 0x81001000, &page_index) &&
++	    !arm_lpae_page_address(available, available_count, ARM_LPAE_PAGE_SHIFT, 65, &page_address);
++	T_ASSERT(dense, "Index discontiguous low and high physical pages without counting holes");
+ 	// Exercise the same atomic write used for live table entries on an
+ 	// unpublished descriptor, including a compressed software marker.
+ 	uint64_t descriptor __attribute__((aligned(sizeof(uint64_t)))) = 0;

@@ -1,0 +1,12 @@
+diff --git a/iokit/Kernel/IOMemoryDescriptor.cpp b/iokit/Kernel/IOMemoryDescriptor.cpp
+--- a/iokit/Kernel/IOMemoryDescriptor.cpp
++++ b/iokit/Kernel/IOMemoryDescriptor.cpp
+@@ -3391,7 +3391,7 @@ IOGeneralMemoryDescriptor::getPhysicalSegment
+ 			length += newLen;
+ 		}
+ 		if (addr) {
+-			address = (IOPhysicalAddress) addr; // Truncate address to 32bit
++			address = addr;
+ 		}
+ 	} else {
+ 		IOMDDMAWalkSegmentState _state;

@@ -1,0 +1,43 @@
+diff --git a/bsd/kern/imageboot.c b/bsd/kern/imageboot.c
+index 5f2c1c5..7a0ffb8 100644
+--- a/bsd/kern/imageboot.c
++++ b/bsd/kern/imageboot.c
+@@ -834,7 +834,7 @@ authenticate_root_with_img4(const char *rootpath)
+ 		goto out_with_ticket_bytes;
+ 	}
+ 
+-	fw = img4_firmware_new_from_vnode_4xnu(IMG4_RUNTIME_DEFAULT, &exec, 'rosi',
++	fw = img4_firmware_new_from_vnode_4xnu(IMG4_RUNTIME_DEFAULT, &exec, 0x726f7369U,
+ 	    vp, fw_flags);
+ 	if (!fw) {
+ 		AUTHPRNT("Could not allocate new firmware");
+diff --git a/iokit/IOKit/IOStatistics.h b/iokit/IOKit/IOStatistics.h
+index e3ebdc2..6049814 100644
+--- a/iokit/IOKit/IOStatistics.h
++++ b/iokit/IOKit/IOStatistics.h
+@@ -29,9 +29,9 @@
+ #ifndef _IOKIT_STATISTICS_H
+ #define _IOKIT_STATISTICS_H
+ 
+-#define IOSTATISTICS_SIG            'IOST'
+-#define IOSTATISTICS_SIG_USERCLIENT 'IOSU'
+-#define IOSTATISTICS_SIG_WORKLOOP   'IOSW'
++#define IOSTATISTICS_SIG            0x494f5354U
++#define IOSTATISTICS_SIG_USERCLIENT 0x494f5355U
++#define IOSTATISTICS_SIG_WORKLOOP   0x494f5357U
+ 
+ /* Update when the binary format changes */
+ #define IOSTATISTICS_VER                        0x2
+diff --git a/iokit/Kernel/IONVRAMV3Handler.cpp b/iokit/Kernel/IONVRAMV3Handler.cpp
+index e75ff02..7f00b31 100644
+--- a/iokit/Kernel/IONVRAMV3Handler.cpp
++++ b/iokit/Kernel/IONVRAMV3Handler.cpp
+@@ -28,7 +28,7 @@
+ 
+ #include <libkern/libkern.h>
+ 
+-#define VARIABLE_STORE_SIGNATURE         'NVV3'
++#define VARIABLE_STORE_SIGNATURE         0x4e565633U
+ 
+ // Variable Store Version
+ #define VARIABLE_STORE_VERSION           0x1

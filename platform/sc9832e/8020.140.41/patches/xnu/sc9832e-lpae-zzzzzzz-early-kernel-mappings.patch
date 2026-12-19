@@ -1,0 +1,530 @@
+diff --git a/osfmk/arm/arm_lpae_bootstrap.h b/osfmk/arm/arm_lpae_bootstrap.h
+--- a/osfmk/arm/arm_lpae_bootstrap.h
++++ b/osfmk/arm/arm_lpae_bootstrap.h
+@@ -248,12 +248,49 @@
+ 	           ARM_LPAE_STAGE1_INNER_SHARED | (executable ? 0 : ARM_LPAE_STAGE1_NEVER_EXECUTE));
+ }
+ 
++// Leave L3 slots invalid for mappings installed after switching to this root.
++static inline bool
++arm_lpae_bootstrap_reserve(struct arm_lpae_bootstrap *map, uint64_t *root,
++    uint32_t virtual_base, size_t pages)
++{
++	const uint64_t limit = UINT64_C(1) << 32;
++	if ((virtual_base & (ARM_LPAE_PAGE_BYTES - 1)) != 0 ||
++	    pages > (limit - virtual_base) / ARM_LPAE_PAGE_BYTES) {
++		return false;
++	}
++	uint64_t end = virtual_base + pages * ARM_LPAE_PAGE_BYTES;
++	for (uint64_t va = virtual_base; va < end;) {
++		uint64_t *blocks = arm_lpae_bootstrap_child(map, &root[va >> ARM_LPAE_ROOT_SHIFT]);
++		if (blocks == NULL) {
++			return false;
++		}
++		uint64_t *leaves = arm_lpae_bootstrap_child(map,
++		    &blocks[(va >> ARM_LPAE_BLOCK_SHIFT) & (ARM_LPAE_TABLE_ENTRIES - 1)]);
++		if (leaves == NULL) {
++			return false;
++		}
++		size_t index = (va >> ARM_LPAE_PAGE_SHIFT) & (ARM_LPAE_TABLE_ENTRIES - 1);
++		do {
++			if (leaves[index++] != 0) {
++				return false;
++			}
++			va += ARM_LPAE_PAGE_BYTES;
++		} while (va < end && index < ARM_LPAE_TABLE_ENTRIES);
++	}
++	return true;
++}
++
+ struct arm_lpae_kernel_mapping {
+ 	uint32_t virtual_base;
+ 	struct arm_lpae_phys_range physical;
+ 	uint64_t attributes;
+ };
+ 
++struct arm_lpae_virtual_range {
++	uint32_t base;
++	size_t pages;
++};
++
+ struct arm_lpae_boot_roots {
+ 	uint32_t resume_ttbr0;
+ 	uint32_t resume_ttbr1;
+@@ -267,8 +304,9 @@
+ static inline bool
+ arm_lpae_bootstrap_build_roots(struct arm_lpae_bootstrap *map,
+     const struct arm_lpae_kernel_mapping *mappings, size_t mapping_count,
+-    struct arm_lpae_phys_range resume_identity, uint32_t window_base,
+-    size_t window_pages, struct arm_lpae_boot_roots *roots)
++    struct arm_lpae_phys_range resume_identity,
++    const struct arm_lpae_virtual_range *windows, size_t window_count,
++    struct arm_lpae_boot_roots *roots)
+ {
+ 	const uint64_t split = UINT64_C(1) << 31;
+ 	const uint64_t address_limit = UINT64_C(1) << 32;
+@@ -306,21 +344,9 @@
+ 		return false;
+ 	}
+ 
+-	// CPU copy windows need resident L3 tables with invalid entries.
+-	if (window_pages != 0 && (window_base < split ||
+-	    (window_base & (ARM_LPAE_PAGE_BYTES - 1)) != 0 ||
+-	    window_pages > (address_limit - window_base) / ARM_LPAE_PAGE_BYTES)) {
+-		return false;
+-	}
+-	for (size_t page = 0; page < window_pages; page++) {
+-		uint32_t va = window_base + page * ARM_LPAE_PAGE_BYTES;
+-		uint64_t *blocks = arm_lpae_bootstrap_child(map, &kernel_root[va >> ARM_LPAE_ROOT_SHIFT]);
+-		if (blocks == NULL) {
+-			return false;
+-		}
+-		uint64_t *pages = arm_lpae_bootstrap_child(map,
+-		    &blocks[(va >> ARM_LPAE_BLOCK_SHIFT) & (ARM_LPAE_TABLE_ENTRIES - 1)]);
+-		if (pages == NULL || pages[(va >> ARM_LPAE_PAGE_SHIFT) & (ARM_LPAE_TABLE_ENTRIES - 1)] != 0) {
++	for (size_t i = 0; i < window_count; i++) {
++		if (windows[i].base < split ||
++		    !arm_lpae_bootstrap_reserve(map, kernel_root, windows[i].base, windows[i].pages)) {
+ 			return false;
+ 		}
+ 	}
+diff --git a/osfmk/arm/arm_lpae.h b/osfmk/arm/arm_lpae.h
+--- a/osfmk/arm/arm_lpae.h
++++ b/osfmk/arm/arm_lpae.h
+@@ -25,8 +25,16 @@
+ #define ARM_LPAE_STAGE1_AF             (UINT64_C(1) << 10)
+ #define ARM_LPAE_STAGE1_INNER_SHARED   (UINT64_C(3) << 8)
+ #define ARM_LPAE_STAGE1_NEVER_EXECUTE  (UINT64_C(3) << 53)
++#define ARM_LPAE_STAGE1_NOT_GLOBAL     (UINT64_C(1) << 11)
+ 
+ typedef uint64_t arm_lpae_table_t[ARM_LPAE_TABLE_ENTRIES];
++
++static inline uint64_t
++arm_lpae_privileged_data_page(uint64_t pa, uint64_t attributes, bool writable)
++{
++	return pa | attributes | ARM_LPAE_STAGE1_PAGE | ARM_LPAE_STAGE1_AF |
++	       ARM_LPAE_STAGE1_NEVER_EXECUTE | (writable ? 0 : ARM_LPAE_STAGE1_AP_READ_ONLY);
++}
+ 
+ #define ARM_LPAE_TTBCR_EAE             (UINT32_C(1) << 31)
+ #define ARM_LPAE_TTBCR_TXSZ_MASK       UINT32_C(7)
+diff --git a/osfmk/arm/pmap.c b/osfmk/arm/pmap.c
+--- a/osfmk/arm/pmap.c
++++ b/osfmk/arm/pmap.c
+@@ -127,6 +127,10 @@
+ static void flush_mmu_tlb_region_asid_async(vm_offset_t va, size_t length, pmap_t pmap, bool last_level_only);
+ static void flush_mmu_tlb_full_asid_async(pmap_t pmap);
+ static pt_entry_t wimg_to_pte(unsigned int wimg, pmap_paddr_t pa);
++#if defined(__arm__) && defined(ARM_CORTEX_A53)
++static uint64_t *pmap_lpae_kernel_leaf(vm_offset_t va, uint32_t ttbcr);
++static uint64_t pmap_lpae_memory_attributes(unsigned int wimg);
++#endif
+ 
+ static const struct page_table_ops native_pt_ops =
+ {
+@@ -1694,16 +1698,51 @@
+ vm_map_address_t
+ pmap_map_bd_with_options(
+ 	vm_map_address_t virt,
+-	vm_offset_t start,
+-	vm_offset_t end,
++	uint64_t start,
++	uint64_t end,
+ 	vm_prot_t prot,
+ 	int32_t options)
+ {
+ 	pt_entry_t      tmplate;
+ 	pt_entry_t     *ptep;
+ 	vm_map_address_t vaddr;
+-	vm_offset_t     paddr;
++	uint64_t        paddr;
+ 	pt_entry_t      mem_attr;
++
++#if defined(__arm__) && defined(ARM_CORTEX_A53)
++	const uint32_t ttbcr = arm_lpae_ttbcr();
++	if (ttbcr & ARM_LPAE_TTBCR_EAE) {
++		unsigned int wimg = (options & PMAP_MAP_BD_MASK) == PMAP_MAP_BD_WCOMB ? VM_WIMG_WCOMB : VM_WIMG_IO;
++		uint64_t attributes = pmap_lpae_memory_attributes(wimg);
++#if __ARM_KERNEL_PROTECT__
++		attributes |= ARM_LPAE_STAGE1_NOT_GLOBAL;
++#endif
++		if (start < end && ((start | end | virt) & PAGE_MASK) != 0) {
++			panic("%s: unaligned mapping", __func__);
++		}
++		if (start < end && end - 1 > (ARM_LPAE_OUTPUT_MASK | PAGE_MASK)) {
++			panic("%s: physical range out of bounds, end=%#llx", __func__, end);
++		}
++		if (start < end && end - start > UINT32_MAX - virt) {
++			panic("%s: kernel virtual range wraps", __func__);
++		}
++		pmap_lock(kernel_pmap, PMAP_LOCK_EXCLUSIVE);
++		uint64_t pa = start;
++		for (vaddr = virt; pa < end; vaddr += PAGE_SIZE, pa += PAGE_SIZE) {
++			uint64_t *entry = pmap_lpae_kernel_leaf(vaddr, ttbcr);
++			arm_lpae_replace_descriptor(entry, arm_lpae_privileged_data_page(pa, attributes,
++			    (prot & VM_PROT_WRITE) != 0));
++		}
++		pmap_unlock(kernel_pmap, PMAP_LOCK_EXCLUSIVE);
++		return vaddr;
++	}
++#endif
++
++#if defined(__arm__)
++	if (start < end && end > (UINT64_C(1) << 32)) {
++		panic("%s: short-descriptor physical range out of bounds, end=%#llx", __func__, end);
++	}
++#endif
+ 
+ 	switch (options & PMAP_MAP_BD_MASK) {
+ 	case PMAP_MAP_BD_WCOMB:
+@@ -1742,7 +1781,7 @@
+ 			panic("%s: no PTE for vaddr=%p, "
+ 			    "virt=%p, start=%p, end=%p, prot=0x%x, options=0x%x",
+ 			    __FUNCTION__, (void*)vaddr,
+-			    (void*)virt, (void*)start, (void*)end, prot, options);
++			    (void*)virt, (void *)(uintptr_t)start, (void *)(uintptr_t)end, prot, options);
+ 		}
+ 
+ 		assert(!ARM_PTE_IS_COMPRESSED(*ptep, ptep));
+@@ -1769,14 +1808,25 @@
+ vm_map_address_t
+ pmap_map_bd(
+ 	vm_map_address_t virt,
+-	vm_offset_t start,
+-	vm_offset_t end,
++	uint64_t start,
++	uint64_t end,
+ 	vm_prot_t prot)
+ {
++#if defined(__arm__) && defined(ARM_CORTEX_A53)
++	if (arm_lpae_ttbcr() & ARM_LPAE_TTBCR_EAE) {
++		return pmap_map_bd_with_options(virt, start, end, prot, PMAP_MAP_BD_DEVICE);
++	}
++#endif
+ 	pt_entry_t      tmplate;
+ 	pt_entry_t              *ptep;
+ 	vm_map_address_t vaddr;
+-	vm_offset_t             paddr;
++	uint64_t                paddr;
++
++#if defined(__arm__)
++	if (start < end && end > (UINT64_C(1) << 32)) {
++		panic("%s: short-descriptor physical range out of bounds, end=%#llx", __func__, end);
++	}
++#endif
+ 
+ 	/* not cacheable and not buffered */
+ 	tmplate = pa_to_pte(start)
+@@ -1836,6 +1886,46 @@
+ 	vm_size_t               offset;
+ 
+ 	offset = pa_start & PAGE_MASK;
++#if defined(__arm__) && defined(ARM_CORTEX_A53)
++	const uint32_t ttbcr = arm_lpae_ttbcr();
++	if (ttbcr & ARM_LPAE_TTBCR_EAE) {
++		if (len == 0) {
++			return va_start + offset;
++		}
++		uint64_t rounded = (len + (uint64_t)offset + PAGE_MASK) & ~(uint64_t)PAGE_MASK;
++		const uint64_t window_end = (uint64_t)va_max + 1;
++		if (rounded > window_end - va_start) {
++			panic("%s: area too large, len=%#lx", __func__, (unsigned long)len);
++		}
++		va_end = va_start;
++		uint64_t attributes = ARM_LPAE_STAGE1_INNER_SHARED;
++#if __ARM_KERNEL_PROTECT__
++		attributes |= ARM_LPAE_STAGE1_NOT_GLOBAL;
++#endif
++		pmap_lock(kernel_pmap, PMAP_LOCK_EXCLUSIVE);
++		while ((uint64_t)va_end < window_end && (uint64_t)va_end - va_start < rounded) {
++			const uint64_t *entry = pmap_lpae_kernel_leaf(va_end, ttbcr);
++			if (__atomic_load_n(entry, __ATOMIC_RELAXED) != 0) {
++				va_start = va_end + PAGE_SIZE;
++			}
++			va_end += PAGE_SIZE;
++		}
++		if (va_end - va_start != rounded) {
++			panic("%s: insufficient pages, len=%#lx", __func__, (unsigned long)len);
++		}
++		uint64_t pa = (uint64_t)pa_start - offset;
++		for (va = va_start; va < va_end; va += PAGE_SIZE, pa += PAGE_SIZE) {
++			uint64_t *entry = pmap_lpae_kernel_leaf(va, ttbcr);
++			arm_lpae_replace_descriptor(entry, arm_lpae_privileged_data_page(pa, attributes,
++			    (prot & VM_PROT_WRITE) != 0));
++		}
++		pmap_unlock(kernel_pmap, PMAP_LOCK_EXCLUSIVE);
++#if KASAN
++		kasan_notify_address(va_start, rounded);
++#endif
++		return va_start + offset;
++	}
++#endif
+ 	pa_start -= offset;
+ 	len += offset;
+ 
+@@ -8940,6 +9030,25 @@
+ {
+ 	pt_entry_t      *ptep, pte;
+ 
++#if defined(__arm__) && defined(ARM_CORTEX_A53)
++	const uint32_t ttbcr = arm_lpae_ttbcr();
++	if (ttbcr & ARM_LPAE_TTBCR_EAE) {
++		uint64_t attributes = ARM_LPAE_STAGE1_INNER_SHARED;
++#if __ARM_KERNEL_PROTECT__
++		attributes |= ARM_LPAE_STAGE1_NOT_GLOBAL;
++#endif
++		pmap_lock(kernel_pmap, PMAP_LOCK_EXCLUSIVE);
++		uint64_t *entry = pmap_lpae_kernel_leaf(LOWGLOBAL_ALIAS, ttbcr);
++		assert(__atomic_load_n(entry, __ATOMIC_RELAXED) == 0);
++		arm_lpae_replace_descriptor(entry, arm_lpae_privileged_data_page(
++		    ml_static_vtop((vm_offset_t)&lowGlo), attributes, false));
++		pmap_unlock(kernel_pmap, PMAP_LOCK_EXCLUSIVE);
++#if KASAN
++		kasan_notify_address(LOWGLOBAL_ALIAS, PAGE_SIZE);
++#endif
++		return;
++	}
++#endif
+ 	ptep = pmap_pte(kernel_pmap, LOWGLOBAL_ALIAS);
+ 	assert(ptep != PT_ENTRY_NULL);
+ 	assert(*ptep == ARM_PTE_EMPTY);
+@@ -8974,16 +9083,40 @@
+ 
+ #if defined(__arm__) && defined(ARM_CORTEX_A53)
+ static uint64_t *
+-pmap_lpae_copy_window_entry(vm_offset_t va, uint32_t ttbcr)
++pmap_lpae_kernel_leaf(vm_offset_t va, uint32_t ttbcr)
+ {
+ 	uint64_t *root = pmap_lpae_direct_table(arm_lpae_reset_roots.kernel_ttbr1, NULL);
+ 	unsigned shift;
+ 	uint64_t *entry = root == NULL ? NULL :
+ 	    arm_lpae_walk_entry(root, va, ttbcr, true, pmap_lpae_direct_table, NULL, &shift);
+ 	if (entry == NULL || shift != ARM_LPAE_PAGE_SHIFT) {
+-		panic("Missing LPAE copy window table for va %#lx", (unsigned long)va);
++		panic("Missing LPAE kernel leaf table for va %#lx", (unsigned long)va);
+ 	}
+ 	return entry;
++}
++
++static uint64_t
++pmap_lpae_memory_attributes(unsigned int wimg)
++{
++	switch (wimg & VM_WIMG_MASK) {
++	case VM_WIMG_IO:
++	case VM_WIMG_POSTED:
++	case VM_WIMG_POSTED_REORDERED:
++	case VM_WIMG_POSTED_COMBINED_REORDERED:
++		return ARM_LPAE_STAGE1_ATTR_DEVICE;
++	case VM_WIMG_RT:
++#if HAS_UCNORMAL_MEM
++		return ARM_LPAE_STAGE1_ATTR_NOCACHE;
++#else
++		return ARM_LPAE_STAGE1_ATTR_DEVICE;
++#endif
++	case VM_WIMG_WCOMB:
++		return ARM_LPAE_STAGE1_ATTR_NOCACHE;
++	case VM_WIMG_WTHRU:
++		return ARM_LPAE_STAGE1_INNER_SHARED | ARM_LPAE_STAGE1_ATTR_WRITETHRU;
++	default:
++		return ARM_LPAE_STAGE1_INNER_SHARED;
++	}
+ }
+ #endif
+ 
+@@ -9030,36 +9163,11 @@
+ 		if (pa > ARM_LPAE_OUTPUT_MASK) {
+ 			panic("LPAE copy window cannot map pa %#llx", pa);
+ 		}
+-		uint64_t attributes = ARM_LPAE_STAGE1_INNER_SHARED;
+-		switch (wimg_bits & VM_WIMG_MASK) {
+-		case VM_WIMG_IO:
+-		case VM_WIMG_POSTED:
+-		case VM_WIMG_POSTED_REORDERED:
+-		case VM_WIMG_POSTED_COMBINED_REORDERED:
+-			attributes = ARM_LPAE_STAGE1_ATTR_DEVICE;
+-			break;
+-		case VM_WIMG_RT:
+-#if HAS_UCNORMAL_MEM
+-			attributes = ARM_LPAE_STAGE1_ATTR_NOCACHE;
+-#else
+-			attributes = ARM_LPAE_STAGE1_ATTR_DEVICE;
+-#endif
+-			break;
+-		case VM_WIMG_WCOMB:
+-			attributes = ARM_LPAE_STAGE1_ATTR_NOCACHE;
+-			break;
+-		case VM_WIMG_WTHRU:
+-			attributes |= ARM_LPAE_STAGE1_ATTR_WRITETHRU;
+-			break;
+-		}
+-		if (!(prot & VM_PROT_WRITE)) {
+-			attributes |= ARM_LPAE_STAGE1_AP_READ_ONLY;
+-		}
+-		uint64_t descriptor = pa | attributes | ARM_LPAE_STAGE1_PAGE |
+-		    ARM_LPAE_STAGE1_AF | ARM_LPAE_STAGE1_NEVER_EXECUTE;
++		uint64_t descriptor = arm_lpae_privileged_data_page(pa, pmap_lpae_memory_attributes(wimg_bits),
++		    (prot & VM_PROT_WRITE) != 0);
+ 		for (i = 0; i < CPUWINDOWS_MAX; i++) {
+ 			cpu_copywindow_vaddr = pmap_cpu_windows_copy_addr(cpu_num, i);
+-			uint64_t *entry = pmap_lpae_copy_window_entry(cpu_copywindow_vaddr, ttbcr);
++			uint64_t *entry = pmap_lpae_kernel_leaf(cpu_copywindow_vaddr, ttbcr);
+ 			if (__atomic_load_n(entry, __ATOMIC_RELAXED) == 0) {
+ 				// Complete an interrupted unmap's break before publishing the new entry.
+ 				FLUSH_PTE_STRONG();
+@@ -9145,7 +9253,7 @@
+ #if defined(__arm__) && defined(ARM_CORTEX_A53)
+ 	const uint32_t ttbcr = arm_lpae_ttbcr();
+ 	if (ttbcr & ARM_LPAE_TTBCR_EAE) {
+-		arm_lpae_replace_descriptor(pmap_lpae_copy_window_entry(cpu_copywindow_vaddr, ttbcr), 0);
++		arm_lpae_replace_descriptor(pmap_lpae_kernel_leaf(cpu_copywindow_vaddr, ttbcr), 0);
+ 		return;
+ 	}
+ #endif
+@@ -13670,7 +13778,9 @@
+ 	T_ASSERT(walked, "Resolve LPAE mappings using full and split roots");
+ 	const size_t boot_count = 10;
+ 	const size_t isolated_count = 9;
+-	const size_t window_pages = (CPUWINDOWS_TOP - CPUWINDOWS_BASE) / ARM_LPAE_PAGE_BYTES;
++	const struct arm_lpae_virtual_range copy_window = {
++		CPUWINDOWS_BASE, (CPUWINDOWS_TOP - CPUWINDOWS_BASE) / ARM_LPAE_PAGE_BYTES,
++	};
+ 	tables = kalloc_data(boot_count * sizeof(*tables), Z_WAITOK);
+ 	T_ASSERT_NOTNULL(tables, "Allocate permanent and resume root tables");
+ 	map = (struct arm_lpae_bootstrap){
+@@ -13689,7 +13799,7 @@
+ 	struct arm_lpae_boot_roots roots;
+ 	const struct arm_lpae_phys_range identity = { 0xc0001000, ARM_LPAE_PAGE_BYTES };
+ 	bool built = arm_lpae_bootstrap_build_roots(&map, kernel, sizeof(kernel) / sizeof(kernel[0]),
+-	    identity, CPUWINDOWS_BASE, window_pages, &roots);
++	    identity, &copy_window, 1, &roots);
+ 	bool isolated = false;
+ 	if (built && roots.resume_ttbr0 == 0x60001000 &&
+ 	    roots.resume_ttbr1 == 0x60001010 && roots.kernel_ttbr1 == 0x60000010) {
+@@ -13714,7 +13824,7 @@
+ 	map.used_tables = 0;
+ 	map.table_count = isolated_count - 1;
+ 	bool exhausted = !arm_lpae_bootstrap_build_roots(&map, kernel, sizeof(kernel) / sizeof(kernel[0]),
+-	    identity, CPUWINDOWS_BASE, window_pages, &roots) && map.used_tables == map.table_count;
++	    identity, &copy_window, 1, &roots) && map.used_tables == map.table_count;
+ 
+ 	map.used_tables = 0;
+ 	map.table_count = boot_count;
+@@ -13725,7 +13835,7 @@
+ 	const struct arm_lpae_kernel_mapping separated = {
+ 		0x80400000, kernel[0].physical, kernel[0].attributes
+ 	};
+-	built = arm_lpae_bootstrap_build_roots(&map, &separated, 1, crossing, CPUWINDOWS_BASE, window_pages, &roots);
++	built = arm_lpae_bootstrap_build_roots(&map, &separated, 1, crossing, &copy_window, 1, &roots);
+ 	bool crossed = built &&
+ 	    arm_lpae_walk(tables[1], 0x7ffffffc, split, false, pmap_test_lpae_table, &map) == 0x7ffffffc &&
+ 	    arm_lpae_walk(&tables[1][2], 0x80000004, split, true, pmap_test_lpae_table, &map) == 0x80000004 &&
+@@ -13734,6 +13844,32 @@
+ 	T_ASSERT(isolated, "Only the LPAE resume roots contain the identity trampoline");
+ 	T_ASSERT(exhausted, "Stop when the LPAE page-table pool is exhausted");
+ 	T_ASSERT(crossed, "Map both sides of an identity range crossing the TTBR split");
++	// Reserve across L3 boundaries without installing data translations.
++	const struct arm_lpae_phys_range resume = { 0x40000000, ARM_LPAE_PAGE_BYTES };
++	tables = kalloc_data(boot_count * sizeof(*tables), Z_WAITOK);
++	T_ASSERT_NOTNULL(tables, "Allocate a pool for unmapped kernel windows");
++	map.tables = tables;
++	map.used_tables = 0;
++	const uint32_t early_base = 0x801ff000;
++	const struct arm_lpae_virtual_range windows[] = { copy_window, { early_base, 3 } };
++	built = arm_lpae_bootstrap_build_roots(&map, NULL, 0, resume,
++	    windows, sizeof(windows) / sizeof(windows[0]), &roots);
++	T_ASSERT(built, "Reserve early mappings across two L3 tables");
++	uint64_t *kernel_root = tables[0];
++	unsigned entry_shift;
++	uint64_t *early_entry = arm_lpae_walk_entry(&kernel_root[2], early_base, split, true,
++	    pmap_test_lpae_table, &map, &entry_shift);
++	T_ASSERT(early_entry != NULL && entry_shift == ARM_LPAE_PAGE_SHIFT && *early_entry == 0,
++	    "Early kernel slots are initially unmapped");
++	const uint64_t device_pa = UINT64_C(0x100010000);
++	*early_entry = arm_lpae_privileged_data_page(device_pa, ARM_LPAE_STAGE1_ATTR_DEVICE, false);
++	T_ASSERT(*early_entry == UINT64_C(0x0060000100010487) &&
++	    arm_lpae_walk(&kernel_root[2], early_base + 16, split, true, pmap_test_lpae_table, &map) == device_pa + 16,
++	    "Encode a read-only, execute-never device mapping without truncating the PA");
++	T_ASSERT(!arm_lpae_bootstrap_reserve(&map, kernel_root, early_base, 1) &&
++	    !arm_lpae_bootstrap_reserve(&map, kernel_root, 0xfffff000, 2),
++	    "Reject occupied slots and reservations crossing the VA limit");
++	kfree_data(tables, boot_count * sizeof(*tables));
+ 	const uint32_t outside[] = {
+ 		0x81000000, 0, 0x1000, 0,
+ 		0, 1, 0x40000, 0,
+diff --git a/osfmk/arm/pmap.h b/osfmk/arm/pmap.h
+--- a/osfmk/arm/pmap.h
++++ b/osfmk/arm/pmap.h
+@@ -601,8 +601,8 @@
+ #define PMAP_MAP_BD_POSTED_COMBINED_REORDERED 0x4
+ #define PMAP_MAP_BD_MASK                      0x7
+ 
+-extern vm_map_address_t pmap_map_bd_with_options(vm_map_address_t va, vm_offset_t sa, vm_offset_t ea, vm_prot_t prot, int32_t options);
+-extern vm_map_address_t pmap_map_bd(vm_map_address_t va, vm_offset_t sa, vm_offset_t ea, vm_prot_t prot);
++extern vm_map_address_t pmap_map_bd_with_options(vm_map_address_t va, uint64_t sa, uint64_t ea, vm_prot_t prot, int32_t options);
++extern vm_map_address_t pmap_map_bd(vm_map_address_t va, uint64_t sa, uint64_t ea, vm_prot_t prot);
+ 
+ extern void pmap_init_pte_page(pmap_t, pt_entry_t *, vm_offset_t, unsigned int ttlevel, boolean_t alloc_ptd);
+ 
+diff --git a/osfmk/arm/io_map.c b/osfmk/arm/io_map.c
+--- a/osfmk/arm/io_map.c
++++ b/osfmk/arm/io_map.c
+@@ -62,6 +62,7 @@
+ #include <san/kasan.h>
+ 
+ extern vm_offset_t      virtual_space_start;     /* Next available kernel VA */
++extern vm_offset_t      virtual_space_end;       /* End of kernel address space */
+ 
+ /*
+  * Allocate and map memory for devices that may need to be mapped before
+@@ -80,10 +81,12 @@
+ vm_offset_t
+ io_map_with_prot(vm_map_offset_t phys_addr, vm_size_t size, unsigned int flags, vm_prot_t prot)
+ {
+-	vm_offset_t     start, start_offset;
+-
+-	start_offset = phys_addr & PAGE_MASK;
+-	size += start_offset;
++	vm_offset_t start;
++	vm_offset_t start_offset = phys_addr & PAGE_MASK;
++	vm_size_t span;
++	if (os_add_overflow(size, start_offset, &span) || round_page_overflow(span, &span)) {
++		panic("%s: mapping length out of range", __func__);
++	}
+ 	phys_addr -= start_offset;
+ 
+ 	if (kernel_map == VM_MAP_NULL) {
+@@ -91,25 +94,28 @@
+ 		 * VM is not initialized.  Grab memory.
+ 		 */
+ 		start = virtual_space_start;
+-		virtual_space_start += round_page(size);
++		if (start > virtual_space_end || span > virtual_space_end - start) {
++			panic("%s: not enough early kernel virtual space", __func__);
++		}
+ 
+ 		assert(flags == VM_WIMG_WCOMB || flags == VM_WIMG_IO);
+ 
+ 		if (flags == VM_WIMG_WCOMB) {
+-			(void) pmap_map_bd_with_options(start, phys_addr, phys_addr + round_page(size),
++			(void) pmap_map_bd_with_options(start, phys_addr, (uint64_t)phys_addr + span,
+ 			    prot, PMAP_MAP_BD_WCOMB);
+ 		} else {
+-			(void) pmap_map_bd(start, phys_addr, phys_addr + round_page(size),
++			(void) pmap_map_bd(start, phys_addr, (uint64_t)phys_addr + span,
+ 			    prot);
+ 		}
++		virtual_space_start += span;
+ 	} else {
+-		kmem_alloc(kernel_map, &start, round_page(size),
++		kmem_alloc(kernel_map, &start, span,
+ 		    KMA_NOFAIL | KMA_PAGEABLE | KMA_DATA, VM_KERN_MEMORY_IOKIT);
+-		(void) pmap_map(start, phys_addr, phys_addr + round_page(size),
++		(void) pmap_map(start, phys_addr, phys_addr + span,
+ 		    prot, flags);
+ 	}
+ #if KASAN
+-	kasan_notify_address(start + start_offset, size);
++	kasan_notify_address(start + start_offset, size + start_offset);
+ #endif
+ 	return start + start_offset;
+ }

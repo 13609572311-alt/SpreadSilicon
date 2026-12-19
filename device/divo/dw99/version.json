@@ -1,0 +1,172 @@
+{
+  "soc": "sc9832e",
+  "versions": [
+    {
+      "id": "ios-12.1-16B92",
+      "ios": {
+        "version": "12.1",
+        "build": "16B92"
+      },
+      "arch": "arm64",
+      "variants": [
+        "debug",
+        "release"
+      ],
+      "xnu": {
+        "version": "4903.221.2",
+        "git": "https://github.com/apple-oss-distributions/xnu.git",
+        "ref": "xnu-4903.221.2",
+        "commit": "cc9a63552421e7db025ad771974f3e9f479948ad",
+        "darwin": "18.2.0"
+      },
+      "dependencies": [
+        {
+          "name": "libpthread",
+          "git": "https://github.com/apple-oss-distributions/libpthread.git",
+          "ref": "libpthread-330.220.2",
+          "commit": "791c5c3bee2aa0ad7c82f84cb0e7c07526759d24"
+        },
+        {
+          "name": "libdispatch",
+          "git": "https://github.com/apple-oss-distributions/libdispatch.git",
+          "ref": "libdispatch-1008.220.2",
+          "commit": "4130e2d6c09b993075349e99bf906ca31da8c24a"
+        },
+        {
+          "name": "libplatform",
+          "git": "https://github.com/apple-oss-distributions/libplatform.git",
+          "ref": "libplatform-177.200.16",
+          "commit": "a25c66eb8a73c4860566664570ef5820485f7c78"
+        },
+        {
+          "name": "AvailabilityVersions",
+          "git": "https://github.com/apple-oss-distributions/AvailabilityVersions.git",
+          "commit": "418ebec1a7c6ff5171ae1517efcc829e2f2581f8"
+        },
+        {
+          "name": "dtrace",
+          "git": "https://github.com/apple-oss-distributions/dtrace.git",
+          "ref": "dtrace-284.200.15",
+          "commit": "394a0a5a4475b2d37b89c7c41d56a57c0bc3ca5f"
+        },
+        {
+          "name": "IOStorageFamily",
+          "git": "https://github.com/apple-oss-distributions/IOStorageFamily.git",
+          "ref": "IOStorageFamily-218.200.3",
+          "commit": "0e637763592184691a0e51a0995f10fa110f0780"
+        }
+      ],
+      "config": "device/divo/dw99/4903.221.2/configs/ios-12.1-16B92.json",
+      "device": {
+        "product": "iPhone8,1",
+        "device_class": "n71ap",
+        "chip_id": 32768,
+        "board_id": 4
+      },
+      "kernel_configs": {
+        "debug": "DEVELOPMENT",
+        "release": "RELEASE"
+      }
+    },
+    {
+      "id": "watchos-8.8.1-19U512",
+      "ipsw": {
+        "url": "https://updates.cdn-apple.com/2023SummerFCS/fullrestores/042-00385/394607E4-70B9-40AB-95BB-6DC895C92D95/Watch3,4_8.8.1_19U512_Restore.ipsw",
+        "sha256": "af210e5c59fa843b5f44d25b16cf91b0db35c6da15cf6a83ef55b82ea628706c"
+      },
+      "apfs_size": 10174332928,
+      "watchos": {
+        "version": "8.8.1",
+        "build": "19U512"
+      },
+      "arch": "armv7k",
+      "variants": [
+        "debug",
+        "release"
+      ],
+      "xnu": {
+        "version": "8020.140.41",
+        "git": "https://github.com/apple-oss-distributions/xnu.git",
+        "ref": "xnu-8020.140.41",
+        "commit": "27b03b360a988dfd3dfdf34262bb0042026747cc",
+        "darwin": "21.6.0"
+      },
+      "dependencies": [
+        {
+          "name": "libpthread",
+          "git": "https://github.com/apple-oss-distributions/libpthread.git",
+          "ref": "libpthread-486.100.11",
+          "commit": "cf9e1c7e611440e511af230905be2cfefc5c6121"
+        },
+        {
+          "name": "libdispatch",
+          "git": "https://github.com/apple-oss-distributions/libdispatch.git",
+          "ref": "libdispatch-1325.120.2",
+          "commit": "ca80d30399cf4854d3b970076f83dde4a6e74e78"
+        },
+        {
+          "name": "libplatform",
+          "git": "https://github.com/apple-oss-distributions/libplatform.git",
+          "ref": "libplatform-273.100.5",
+          "commit": "5aa14932bb35b701c64bf7cab9dd26bae741b0fe"
+        },
+        {
+          "name": "AvailabilityVersions",
+          "git": "https://github.com/apple-oss-distributions/AvailabilityVersions.git",
+          "ref": "AvailabilityVersions-106.3",
+          "commit": "8bd3774e67032d7a75a53df46664b4231829976e"
+        },
+        {
+          "name": "IOStorageFamily",
+          "git": "https://github.com/apple-oss-distributions/IOStorageFamily.git",
+          "ref": "IOStorageFamily-290.100.6",
+          "commit": "a944358b8e52edd292d619086705e7a1bebc8f51"
+        },
+        {
+          "name": "IOHIDFamily",
+          "git": "https://github.com/apple-oss-distributions/IOHIDFamily.git",
+          "ref": "IOHIDFamily-1787.140.2",
+          "commit": "f9edab5e6cc6b2cf01ec8dfc6f2a41fd60e3a0bc"
+        },
+        {
+          "name": "mesa",
+          "git": "https://gitlab.freedesktop.org/mesa/mesa.git",
+          "commit": "742a20f48c59e8649533c84c4d49dd95b403f5da"
+        },
+        {
+          "name": "libdrm",
+          "git": "https://gitlab.freedesktop.org/mesa/drm.git",
+          "commit": "38ec7dbd4df3141441afafe5ac62dfc9df36a77e"
+        },
+        {
+          "name": "linux-panfrost",
+          "git": "https://github.com/torvalds/linux.git",
+          "ref": "v6.12",
+          "commit": "adc218676eef25575469234709c2d87185ca223a",
+          "sparse_paths": [
+            "drivers/gpu/drm/panfrost",
+            "drivers/iommu",
+            "include/uapi/drm",
+            "LICENSES"
+          ]
+        }
+      ],
+      "config": "device/divo/dw99/8020.140.41/configs/watchos-8.8.1-19U512.json",
+      "device": {
+        "product": "Watch3,4",
+        "device_class": "n121bap",
+        "chip_id": 32772,
+        "board_id": 26
+      },
+      "kernel_configs": {
+        "debug": "DEVELOPMENT",
+        "release": "RELEASE"
+      }
+    }
+  ],
+  "build": {
+    "output": "out",
+    "source_cache": "sources",
+    "output_pattern": "{oem}/{device}/{version}/{variant}"
+  }
+}

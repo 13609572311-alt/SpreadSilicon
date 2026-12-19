@@ -1,0 +1,68 @@
+diff --git a/osfmk/arm/pmap.c b/osfmk/arm/pmap.c
+index a0fdbc9..161bc18 100644
+--- a/osfmk/arm/pmap.c
++++ b/osfmk/arm/pmap.c
+@@ -825,6 +825,8 @@ static void pmap_pin_kernel_pages(vm_offset_t kva, size_t nbytes);
+ 
+ static void pmap_unpin_kernel_pages(vm_offset_t kva, size_t nbytes);
+ 
++MARK_AS_PMAP_TEXT static void pmap_phys_write_disable(vm_address_t va);
++
+ static void pmap_trim_self(pmap_t pmap);
+ static void pmap_trim_subord(pmap_t subord);
+ 
+@@ -11591,26 +11593,6 @@ pmap_unpin_kernel_pages(vm_offset_t kva __unused, size_t nbytes __unused)
+ #endif /* !XNU_MONITOR */
+ 
+ 
+-MARK_AS_PMAP_TEXT static inline void
+-pmap_cs_lockdown_pages(vm_address_t kva, vm_size_t size, bool ppl_writable)
+-{
+-#if XNU_MONITOR
+-	pmap_ppl_lockdown_pages(kva, size, PVH_FLAG_LOCKDOWN_CS, ppl_writable);
+-#else
+-	pmap_ppl_lockdown_pages(kva, size, 0, ppl_writable);
+-#endif
+-}
+-
+-MARK_AS_PMAP_TEXT static inline void
+-pmap_cs_unlockdown_pages(vm_address_t kva, vm_size_t size, bool ppl_writable)
+-{
+-#if XNU_MONITOR
+-	pmap_ppl_unlockdown_pages(kva, size, PVH_FLAG_LOCKDOWN_CS, ppl_writable);
+-#else
+-	pmap_ppl_unlockdown_pages(kva, size, 0, ppl_writable);
+-#endif
+-}
+-
+ /**
+  * Perform basic validation checks on the destination only and
+  * corresponding offset/sizes prior to writing to a read only allocation.
+@@ -12459,6 +12441,27 @@ pmap_lookup_in_static_trust_cache(const uint8_t cdhash[CS_CDHASH_LEN])
+ #endif
+ }
+ 
++#if !PMAP_CS
++// Code-signing policy remains in VM when the pmap layer does not enforce it.
++bool
++pmap_cs_enabled(void)
++{
++	return false;
++}
++
++kern_return_t
++pmap_cs_allow_invalid(__unused pmap_t pmap)
++{
++	return KERN_SUCCESS;
++}
++
++kern_return_t
++pmap_cs_fork_prepare(__unused pmap_t old_pmap, __unused pmap_t new_pmap)
++{
++	return KERN_SUCCESS;
++}
++#endif
++
+ MARK_AS_PMAP_DATA SIMPLE_LOCK_DECLARE(pmap_compilation_service_cdhash_lock, 0);
+ MARK_AS_PMAP_DATA uint8_t pmap_compilation_service_cdhash[CS_CDHASH_LEN] = { 0 };
+ 

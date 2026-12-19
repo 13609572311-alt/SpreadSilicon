@@ -1,0 +1,176 @@
+diff --git a/osfmk/arm/arm_lpae_bootstrap.h b/osfmk/arm/arm_lpae_bootstrap.h
+new file mode 100644
+index 0000000..2934e9f
+--- /dev/null
++++ b/osfmk/arm/arm_lpae_bootstrap.h
+@@ -0,0 +1,120 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++#ifndef _ARM_LPAE_BOOTSTRAP_H_
++#define _ARM_LPAE_BOOTSTRAP_H_
++
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++
++#define ARM_LPAE_PAGE_SHIFT            12
++#define ARM_LPAE_BLOCK_SHIFT           21
++#define ARM_LPAE_ROOT_SHIFT            30
++#define ARM_LPAE_PAGE_BYTES            (UINT64_C(1) << ARM_LPAE_PAGE_SHIFT)
++#define ARM_LPAE_BLOCK_BYTES           (UINT64_C(1) << ARM_LPAE_BLOCK_SHIFT)
++#define ARM_LPAE_TABLE_ENTRIES         (ARM_LPAE_PAGE_BYTES / sizeof(uint64_t))
++#define ARM_LPAE_OUTPUT_MASK           UINT64_C(0x000000fffffff000)
++#define ARM_LPAE_STAGE1_TABLE          UINT64_C(3)
++#define ARM_LPAE_STAGE1_BLOCK          UINT64_C(1)
++#define ARM_LPAE_STAGE1_PAGE           UINT64_C(3)
++#define ARM_LPAE_STAGE1_TYPE_MASK      UINT64_C(3)
++#define ARM_LPAE_STAGE1_AF             (UINT64_C(1) << 10)
++#define ARM_LPAE_STAGE1_INNER_SHARED   (UINT64_C(3) << 8)
++#define ARM_LPAE_STAGE1_NEVER_EXECUTE  (UINT64_C(3) << 53)
++
++typedef uint64_t arm_lpae_table_t[ARM_LPAE_TABLE_ENTRIES];
++
++struct arm_lpae_phys_range {
++	uint64_t base;
++	uint64_t size;
++};
++
++struct arm_lpae_bootstrap {
++	arm_lpae_table_t *tables;
++	uint64_t table_phys;
++	size_t table_count;
++	size_t used_tables;
++};
++
++static inline uint64_t *
++arm_lpae_bootstrap_alloc_table(struct arm_lpae_bootstrap *map)
++{
++	if (map->used_tables == map->table_count) {
++		return NULL;
++	}
++	uint64_t *table = map->tables[map->used_tables++];
++	for (size_t index = 0; index < ARM_LPAE_TABLE_ENTRIES; index++) {
++		table[index] = 0;
++	}
++	return table;
++}
++
++static inline uint64_t *
++arm_lpae_bootstrap_child(struct arm_lpae_bootstrap *map, uint64_t *entry)
++{
++	if ((*entry & ARM_LPAE_STAGE1_TYPE_MASK) == ARM_LPAE_STAGE1_TABLE) {
++		uint64_t index = ((*entry & ARM_LPAE_OUTPUT_MASK) - map->table_phys) >> ARM_LPAE_PAGE_SHIFT;
++		return map->tables[index];
++	}
++	if (*entry != 0) {
++		return NULL;
++	}
++	uint64_t phys = map->table_phys + map->used_tables * ARM_LPAE_PAGE_BYTES;
++	uint64_t *table = arm_lpae_bootstrap_alloc_table(map);
++	if (table != NULL) {
++		*entry = phys | ARM_LPAE_STAGE1_TABLE;
++	}
++	return table;
++}
++
++// Build an offline TTBR0 tree for EAE=1 and T0SZ=T1SZ=0. The caller supplies a
++// page-aligned pool backed by contiguous RAM within the 40-bit PA space,
++// allocates root page 0 first, and sets MAIR Attr0 to Normal WB.
++// Physical ranges are placed next to each other in VA space in input order.
++// Discard the tree on failure, since earlier entries in the range may be present.
++static inline bool
++arm_lpae_bootstrap_map(struct arm_lpae_bootstrap *map, uint32_t virtual_base,
++    const struct arm_lpae_phys_range *ranges, size_t range_count, bool executable)
++{
++	uint64_t va = virtual_base;
++	uint64_t attributes = ARM_LPAE_STAGE1_AF | ARM_LPAE_STAGE1_INNER_SHARED;
++	if (!executable) {
++		attributes |= ARM_LPAE_STAGE1_NEVER_EXECUTE;
++	}
++	for (size_t index = 0; index < range_count; index++) {
++		uint64_t pa = ranges[index].base, length = ranges[index].size;
++		if (((va | pa | length) & (ARM_LPAE_PAGE_BYTES - 1)) != 0 ||
++		    pa >= (UINT64_C(1) << 40) || length > (UINT64_C(1) << 40) - pa ||
++		    length > (UINT64_C(1) << 32) - va) {
++			return false;
++		}
++		while (length != 0) {
++			uint64_t *blocks = arm_lpae_bootstrap_child(map,
++			    &map->tables[0][va >> ARM_LPAE_ROOT_SHIFT]);
++			if (blocks == NULL) {
++				return false;
++			}
++			uint64_t *entry = &blocks[(va >> ARM_LPAE_BLOCK_SHIFT) & (ARM_LPAE_TABLE_ENTRIES - 1)];
++			uint64_t span = ARM_LPAE_BLOCK_BYTES;
++			uint64_t type = ARM_LPAE_STAGE1_BLOCK;
++			if (((va | pa) & (span - 1)) != 0 || length < span) {
++				uint64_t *pages = arm_lpae_bootstrap_child(map, entry);
++				if (pages == NULL) {
++					return false;
++				}
++				entry = &pages[(va >> ARM_LPAE_PAGE_SHIFT) & (ARM_LPAE_TABLE_ENTRIES - 1)];
++				span = ARM_LPAE_PAGE_BYTES;
++				type = ARM_LPAE_STAGE1_PAGE;
++			}
++			if (*entry != 0) {
++				return false;
++			}
++			*entry = pa | attributes | type;
++			va += span;
++			pa += span;
++			length -= span;
++		}
++	}
++	return true;
++}
++
++#endif
+diff --git a/osfmk/arm/pmap.c b/osfmk/arm/pmap.c
+index a0fdbc9..8e72ca4 100644
+--- a/osfmk/arm/pmap.c
++++ b/osfmk/arm/pmap.c
+@@ -96,6 +96,9 @@
+ 
+ #ifdef CONFIG_XNUPOST
+ #include <tests/xnupost.h>
++#if defined(__arm__)
++#include <arm/arm_lpae_bootstrap.h>
++#endif
+ #endif
+ 
+ 
+@@ -13278,6 +13281,35 @@ pmap_test(void)
+ 	pmap_test_test_config(flags);
+ #endif /* __ARM_MIXED_PAGE_SIZE__ */
+ 
++#else /* __arm__ */
++	const size_t table_count = 3;
++	arm_lpae_table_t *tables = kalloc_data(table_count * sizeof(*tables), Z_WAITOK);
++	T_ASSERT_NOTNULL(tables, "Allocate LPAE bootstrap table pool");
++	struct arm_lpae_bootstrap map = {
++		.tables = tables,
++		// Simulate a page table pool outside the 32-bit physical address space.
++		.table_phys = UINT64_C(0x100000000),
++		.table_count = table_count,
++	};
++	const struct arm_lpae_phys_range ranges[] = {
++		{ 0x20000000, ARM_LPAE_PAGE_BYTES },
++		{ 0x40000000, ARM_LPAE_PAGE_BYTES },
++		{ UINT64_C(0x140000000), ARM_LPAE_BLOCK_BYTES },
++	};
++	const struct arm_lpae_phys_range code = { 0x50000000, ARM_LPAE_PAGE_BYTES };
++	arm_lpae_bootstrap_alloc_table(&map);
++	bool mapped =
++	    arm_lpae_bootstrap_map(&map, 0x801fe000, ranges, sizeof(ranges) / sizeof(ranges[0]), false) &&
++	    arm_lpae_bootstrap_map(&map, 0x801fd000, &code, 1, true);
++	bool contiguous = mapped &&
++	    tables[0][2] == UINT64_C(0x0000000100001003) &&
++	    tables[1][0] == UINT64_C(0x0000000100002003) &&
++	    tables[2][509] == UINT64_C(0x0000000050000703) &&
++	    tables[2][510] == UINT64_C(0x0060000020000703) &&
++	    tables[2][511] == UINT64_C(0x0060000040000703) &&
++	    tables[1][1] == UINT64_C(0x0060000140000701);
++	kfree_data(tables, table_count * sizeof(*tables));
++	T_ASSERT(contiguous, "Keep full physical addresses in adjacent LPAE mappings");
+ #endif /* __arm64__ */
+ 	T_PASS("completed pmap_test successfully");
+ 	return KERN_SUCCESS;

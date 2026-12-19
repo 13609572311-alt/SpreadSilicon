@@ -1,0 +1,16 @@
+diff --git a/osfmk/arm64/proc_reg.h b/osfmk/arm64/proc_reg.h
+--- a/osfmk/arm64/proc_reg.h
++++ b/osfmk/arm64/proc_reg.h
+@@ -199,7 +199,12 @@
+  * System Control Register (SCTLR)
+  */
+ 
++#if __ARM_PAN_AVAILABLE__
+ #define SCTLR_RESERVED			((3 << 28) | (1 << 22) | (1 << 20) | (1 << 11))
++#else
++// Without FEAT_PAN, SCTLR_EL1 bit 23 is RES1.
++#define SCTLR_RESERVED			((3 << 28) | SCTLR_PAN_UNCHANGED | (1 << 22) | (1 << 20) | (1 << 11))
++#endif
+ 
+ // 26		UCI		User Cache Instructions
+ #define SCTLR_UCI_ENABLED		(1 << 26)

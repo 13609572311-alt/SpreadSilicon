@@ -1,0 +1,305 @@
+diff --git a/osfmk/arm/machine_routines_asm.s b/osfmk/arm/machine_routines_asm.s
+index 3ab59bc..6f0e615 100644
+--- a/osfmk/arm/machine_routines_asm.s
++++ b/osfmk/arm/machine_routines_asm.s
+@@ -511,95 +511,87 @@ LEXT(set_mmu_control)
+ 	isb
+ 	bx		lr
+ 
+-/*
+- *	MMU kernel virtual to physical address translation
+- */
+-	.text
+-	.align 2
+-	.globl EXT(mmu_kvtop)
+-LEXT(mmu_kvtop)
+-	mrs		r3, cpsr							// Read cpsr
+-	cpsid	if									// Disable FIQ IRQ
+-	mov		r1, r0
+-	mcr		p15, 0, r1, c7, c8, 0				// Write V2PCWPR
++// ATS and PAR must be paired before an interrupt can issue another translation.
++	.macro arm_translate legacy, op, wide
++	.align	2
++	.globl	\legacy
++\legacy:
++	mov	r12, #0
++	.ifnb	\wide
++	b	.Ltranslate_\@
++	.globl	\wide
++\wide:
++	mov	r12, #1
++	.endif
++.Ltranslate_\@:
++	mrs	r3, cpsr
++	cpsid	if
++	mov	r2, r0
++	mcr	p15, 0, r2, c7, c8, \op
+ 	isb
+-	mrc		p15, 0, r0, c7, c4, 0				// Read PAR
+-	ands	r2, r0, #0x1						// Test conversion aborted
+-	bne		mmu_kvtophys_fail
+-	ands	r2, r0, #0x2						// Test super section
+-	mvnne	r2, #0xFF000000
+-	moveq	r2, #0x000000FF
+-	orreq	r2, r2, #0x00000F00
+-	bics	r0, r0, r2							// Clear lower bits
+-	beq		mmu_kvtophys_fail
+-	and		r1, r1, r2
+-	orr		r0, r0, r1
+-	b		mmu_kvtophys_ret
+-mmu_kvtophys_fail:
+-	mov		r0, #0
+-mmu_kvtophys_ret:
+-	msr		cpsr, r3							// Restore cpsr
+-	bx		lr
++#if defined(ARM_CORTEX_A53)
++	mrc	p15, 0, r1, c2, c0, 2
++	tst	r1, #0x80000000
++	bne	.Ltranslate_long_\@
++#endif
++	mrc	p15, 0, r0, c7, c4, 0
++	tst	r0, #1
++	bne	.Ltranslate_fail_\@
++	tst	r0, #2
++	bne	.Ltranslate_super_\@
++	mov	r1, #0
++	lsr	r0, r0, #12
++	cmp	r0, #0
++	beq	.Ltranslate_fail_\@
++	b	.Ltranslate_page_\@
++
++.Ltranslate_super_\@:
++#if defined(ARM_CORTEX_A53)
++	// Short PAR carries the high PA byte separately for a 16 MiB supersection.
++	ubfx	r1, r0, #16, #8
++#else
++	mov	r1, #0
++#endif
++	and	r0, r0, #0xff000000
++	cmp	r1, #0
++	cmpeq	r0, #0
++	beq	.Ltranslate_fail_\@
++	ubfx	r2, r2, #0, #24
++	orr	r0, r0, r2
++	b	.Ltranslate_width_\@
++
++#if defined(ARM_CORTEX_A53)
++.Ltranslate_long_\@:
++	// Long PAR stores PA[39:12] and reports faults separately from attributes.
++	mrrc	p15, 0, r0, r1, c7
++	tst	r0, #1
++	bne	.Ltranslate_fail_\@
++	and	r1, r1, #0xff
++	lsr	r0, r0, #12
++#endif
+ 
+-/*
+- *	MMU user virtual to physical address translation
+- */
+-	.text
+-	.align 2
+-	.globl EXT(mmu_uvtop)
+-LEXT(mmu_uvtop)
+-	mrs		r3, cpsr							// Read cpsr
+-	cpsid	if									// Disable FIQ IRQ
+-	mov		r1, r0
+-	mcr		p15, 0, r1, c7, c8, 2				// Write V2PCWUR
+-	isb
+-	mrc		p15, 0, r0, c7, c4, 0				// Read PAR
+-	ands	r2, r0, #0x1						// Test conversion aborted
+-	bne		mmu_uvtophys_fail
+-	ands	r2, r0, #0x2						// Test super section
+-	mvnne	r2, #0xFF000000
+-	moveq	r2, #0x000000FF
+-	orreq	r2, r2, #0x00000F00
+-	bics	r0, r0, r2							// Clear lower bits
+-	beq		mmu_uvtophys_fail
+-	and		r1, r1, r2
+-	orr		r0, r0, r1
+-	b		mmu_uvtophys_ret
+-mmu_uvtophys_fail:
+-	mov		r0, #0
+-mmu_uvtophys_ret:
+-	msr		cpsr, r3							// Restore cpsr
+-	bx		lr
++.Ltranslate_page_\@:
++	lsl	r0, r0, #12
++	ubfx	r2, r2, #0, #12
++	orr	r0, r0, r2
++.Ltranslate_width_\@:
++	cmp	r1, #0
++	beq	.Ltranslate_return_\@
++	cmp	r12, #0
++	beq	.Ltranslate_fail_\@
++	b	.Ltranslate_return_\@
++
++.Ltranslate_fail_\@:
++	mov	r0, #0
++	mov	r1, #0
++.Ltranslate_return_\@:
++	msr	cpsr_c, r3
++	bx	lr
++	.endm
+ 
+-/*
+- *	MMU kernel virtual to physical address preflight write access
+- */
+-	.text
+-	.align 2
+-	.globl EXT(mmu_kvtop_wpreflight)
+-LEXT(mmu_kvtop_wpreflight)
+-	mrs		r3, cpsr							// Read cpsr
+-	cpsid	if									// Disable FIQ IRQ
+-	mov		r1, r0
+-	mcr		p15, 0, r1, c7, c8, 1				// Write V2PCWPW
+-	isb
+-	mrc		p15, 0, r0, c7, c4, 0				// Read PAR
+-	ands	r2, r0, #0x1						// Test conversion aborted
+-	bne		mmu_kvtophys_wpreflight_fail
+-	ands	r2, r0, #0x2						// Test super section
+-	mvnne	r2, #0xFF000000
+-	moveq	r2, #0x000000FF
+-	orreq	r2, r2, #0x00000F00
+-	bics	r0, r0, r2							// Clear lower bits
+-	beq		mmu_kvtophys_wpreflight_fail		// Sanity check: successful access must deliver zero low bits
+-	and		r1, r1, r2
+-	orr		r0, r0, r1
+-	b		mmu_kvtophys_wpreflight_ret
+-mmu_kvtophys_wpreflight_fail:
+-	mov		r0, #0
+-mmu_kvtophys_wpreflight_ret:
+-	msr		cpsr, r3							// Restore cpsr
+-	bx		lr
++	arm_translate EXT(mmu_kvtop), 0, EXT(mmu_kvtop64)
++	arm_translate EXT(mmu_uvtop), 2, EXT(mmu_uvtop64)
++	arm_translate EXT(mmu_kvtop_wpreflight), 1
+ 
+ /*
+  *  set context id register
+diff --git a/osfmk/arm/pmap.h b/osfmk/arm/pmap.h
+index 9054a05..b98de11 100644
+--- a/osfmk/arm/pmap.h
++++ b/osfmk/arm/pmap.h
+@@ -315,6 +315,11 @@ extern pmap_paddr_t mmu_kvtop(vm_offset_t va);
+ extern pmap_paddr_t mmu_kvtop_wpreflight(vm_offset_t va);
+ extern pmap_paddr_t mmu_uvtop(vm_offset_t va);
+ 
++#if defined(__arm__)
++extern uint64_t mmu_kvtop64(vm_offset_t va);
++extern uint64_t mmu_uvtop64(vm_offset_t va);
++#endif
++
+ #if (__ARM_VMSA__ <= 7)
+ /* Convert address offset to translation table index */
+ #define ttenum(a)           ((a) >> ARM_TT_L1_SHIFT)
+diff --git a/osfmk/arm/pmap.c b/osfmk/arm/pmap.c
+index 7a72a66..68965c1 100644
+--- a/osfmk/arm/pmap.c
++++ b/osfmk/arm/pmap.c
+@@ -6643,30 +6643,47 @@ pmap_find_pa_internal(
+ 	return pa;
+ }
+ 
+-pmap_paddr_t
+-pmap_find_pa_nofault(pmap_t pmap, addr64_t va)
++static uint64_t
++pmap_find_pa_hardware(pmap_t pmap, addr64_t va)
+ {
+-	pmap_paddr_t pa = 0;
+-
+ 	if (pmap == kernel_pmap) {
+-		pa = mmu_kvtop(va);
++#if defined(__arm__)
++		return mmu_kvtop64((vm_offset_t)va);
++#else
++		return mmu_kvtop(va);
++#endif
+ 	} else if ((current_thread()->map) && (pmap == vm_map_pmap(current_thread()->map))) {
+ 		/*
+ 		 * Note that this doesn't account for PAN: mmu_uvtop() may return a valid
+ 		 * translation even if PAN would prevent kernel access through the translation.
+ 		 * It's therefore assumed the UVA will be accessed in a PAN-disabled context.
+ 		 */
+-		pa = mmu_uvtop(va);
++#if defined(__arm__)
++		return mmu_uvtop64((vm_offset_t)va);
++#else
++		return mmu_uvtop(va);
++#endif
+ 	}
+-	return pa;
++	return 0;
++}
++
++static pmap_paddr_t
++pmap_pa_for_legacy_abi(uint64_t pa)
++{
++	pmap_paddr_t narrow_pa = (pmap_paddr_t)pa;
++	return narrow_pa == pa ? narrow_pa : 0;
+ }
+ 
+ pmap_paddr_t
+-pmap_find_pa(
+-	pmap_t pmap,
+-	addr64_t va)
++pmap_find_pa_nofault(pmap_t pmap, addr64_t va)
++{
++	return pmap_pa_for_legacy_abi(pmap_find_pa_hardware(pmap, va));
++}
++
++static uint64_t
++pmap_resolve_pa(pmap_t pmap, addr64_t va)
+ {
+-	pmap_paddr_t pa = pmap_find_pa_nofault(pmap, va);
++	uint64_t pa = pmap_find_pa_hardware(pmap, va);
+ 
+ 	if (pa != 0) {
+ 		return pa;
+@@ -6683,24 +6700,22 @@ pmap_find_pa(
+ 	}
+ }
+ 
++pmap_paddr_t
++pmap_find_pa(pmap_t pmap, addr64_t va)
++{
++	return pmap_pa_for_legacy_abi(pmap_resolve_pa(pmap, va));
++}
++
+ ppnum_t
+-pmap_find_phys_nofault(
+-	pmap_t pmap,
+-	addr64_t va)
++pmap_find_phys_nofault(pmap_t pmap, addr64_t va)
+ {
+-	ppnum_t ppn;
+-	ppn = atop(pmap_find_pa_nofault(pmap, va));
+-	return ppn;
++	return (ppnum_t)atop_64(pmap_find_pa_hardware(pmap, va));
+ }
+ 
+ ppnum_t
+-pmap_find_phys(
+-	pmap_t pmap,
+-	addr64_t va)
++pmap_find_phys(pmap_t pmap, addr64_t va)
+ {
+-	ppnum_t ppn;
+-	ppn = atop(pmap_find_pa(pmap, va));
+-	return ppn;
++	return (ppnum_t)atop_64(pmap_resolve_pa(pmap, va));
+ }
+ 
+ /**
+@@ -6720,10 +6735,10 @@ kvtophys(vm_offset_t va)
+ 	 * translation) instruction. This will attempt to use the MMU to do the
+ 	 * translation for us.
+ 	 */
+-	pmap_paddr_t pa = mmu_kvtop(va);
++	uint64_t pa = pmap_find_pa_hardware(kernel_pmap, va);
+ 
+ 	if (pa) {
+-		return pa;
++		return pmap_pa_for_legacy_abi(pa);
+ 	}
+ 
+ 	/* If the MMU can't find the mapping, then manually walk the page tables. */

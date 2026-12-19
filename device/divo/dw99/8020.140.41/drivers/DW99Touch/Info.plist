@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+    <key>CFBundleIdentifier</key><string>org.edk2sprd.driver.DW99Touch</string>
+    <key>CFBundleExecutable</key><string>DW99Touch</string>
+    <key>CFBundleName</key><string>DW99Touch</string>
+    <key>CFBundlePackageType</key><string>KEXT</string>
+    <key>CFBundleVersion</key><string>1.0.0</string>
+    <key>OSBundleCompatibleVersion</key><string>1.0.0</string>
+    <key>OSBundleRequired</key><string>Root</string>
+    <key>OSBundleLibraries</key><dict>
+        <key>com.apple.iokit.IOHIDFamily</key><string>2.0.0</string>
+        <key>com.apple.kpi.iokit</key><string>21.0.0</string>
+        <key>com.apple.kpi.libkern</key><string>21.0.0</string>
+        <key>com.apple.kpi.mach</key><string>21.0.0</string>
+    </dict>
+    <key>IOKitPersonalities</key><dict><key>CST9217 touchscreen</key><dict>
+        <key>CFBundleIdentifier</key><string>org.edk2sprd.driver.DW99Touch</string>
+        <key>IOClass</key><string>DW99Touch</string>
+        <key>IOProviderClass</key><string>IOPlatformDevice</string>
+        <key>IONameMatch</key><string>sprd,r8p0-i2c</string>
+    </dict><key>CST9217 digitizer events</key><dict>
+        <key>CFBundleIdentifier</key><string>com.apple.iokit.IOHIDFamily</string>
+        <key>IOClass</key><string>IOHIDEventDriver</string>
+        <key>IOProviderClass</key><string>IOHIDInterface</string>
+        <key>IOPropertyMatch</key><dict><key>Product</key><string>CST9217 Touchscreen</string></dict>
+        <key>HIDDefaultBehavior</key><string></string>
+        <key>DigitizerCollectionDispatch</key><true/>
+        <key>DeviceUsagePairs</key><array><dict>
+            <key>DeviceUsagePage</key><integer>13</integer>
+            <key>DeviceUsage</key><integer>4</integer>
+        </dict></array>
+    </dict></dict>
+</dict></plist>

@@ -1,0 +1,76 @@
+diff --git a/osfmk/arm/pmap.c b/osfmk/arm/pmap.c
+--- a/osfmk/arm/pmap.c
++++ b/osfmk/arm/pmap.c
+@@ -12308,6 +12308,72 @@
+ 	return false;
+ }
+ 
++#if defined(__arm__) && !PMAP_CS
++// AppleImage4's ARMv7k runtime shares a 2 KiB state area with the pmap.
++static uint8_t pmap_image4_state[2048] __attribute__((aligned(8)));
++
++void *
++pmap_image4_pmap_data(size_t *allocated_size)
++{
++	if (allocated_size) {
++		*allocated_size = sizeof(pmap_image4_state);
++	}
++	return pmap_image4_state;
++}
++
++static const img4_runtime_t *
++pmap_image4_nonce_runtime(img4_nonce_domain_index_t domain)
++{
++	if (domain >= _IMG4_NONCE_DOMAIN_INDEX_CNT) {
++		panic("PMAP_IMG4: invalid nonce domain");
++	}
++	return img4if->i4if_v7.runtime_pmap_cs;
++}
++
++void
++pmap_image4_set_nonce(img4_nonce_domain_index_t domain, const img4_nonce_t *nonce)
++{
++	const img4_runtime_t *runtime = pmap_image4_nonce_runtime(domain);
++	img4_nonce_t value = *nonce;
++	if (runtime->i4rt_version >= 5) {
++		runtime->i4rt_set_nonce(runtime, domain, &value);
++	}
++}
++
++void
++pmap_image4_roll_nonce(img4_nonce_domain_index_t domain)
++{
++	const img4_runtime_t *runtime = pmap_image4_nonce_runtime(domain);
++	if (runtime->i4rt_version >= 5) {
++		runtime->i4rt_roll_nonce(runtime, domain);
++	}
++}
++
++errno_t
++pmap_image4_copy_nonce(img4_nonce_domain_index_t domain, img4_nonce_t *nonce_out)
++{
++	const img4_runtime_t *runtime = pmap_image4_nonce_runtime(domain);
++	if (runtime->i4rt_version < 5) {
++		return ENOENT;
++	}
++	return runtime->i4rt_copy_nonce(runtime, domain, nonce_out);
++}
++
++errno_t
++pmap_image4_execute_object(img4_runtime_object_spec_index_t index __unused,
++    const img4_buff_t *payload __unused, const img4_buff_t *manifest __unused)
++{
++	panic("PMAP_IMG4: supplemental object execution unavailable");
++}
++
++errno_t
++pmap_image4_copy_object(img4_runtime_object_spec_index_t index __unused,
++    vm_address_t object_out __unused, size_t *object_length __unused)
++{
++	panic("PMAP_IMG4: supplemental object copy unavailable");
++}
++#endif
++
+ void
+ pmap_lockdown_image4_slab(__unused vm_offset_t slab, __unused vm_size_t slab_len, __unused uint64_t flags)
+ {

@@ -1,0 +1,10 @@
+Source: Linux DRM Panfrost and ARM Mali LPAE
+Revision: adc218676eef25575469234709c2d87185ca223a (v6.12)
+Upstream: https://github.com/torvalds/linux
+
+Register definitions and GPU, MMU and job sequencing originate from drivers/gpu/drm/panfrost
+Page table definitions originate from drivers/iommu/io-pgtable-arm.c
+SC9832E platform sequencing references the Sharkle clock, regulator and Mali platform drivers
+BSP revision: 0575b83dbee83f9bed0d0ab7b71c3876e47ab6d5
+BSP upstream: https://github.com/kanadenadi/android_kernel_sprd_sc9832e
+Original copyright notices and licenses are preserved

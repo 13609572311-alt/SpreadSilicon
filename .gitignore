@@ -1,0 +1,15 @@
+/out/
+*.dmg
+/*.img
+/*.bin
+/*.log
+.DS_Store
+*~
+*.swp
+*.swo
+*.orig
+__pycache__/
+*.ipsw
+*.apfs
+*.trustcache
+kernel.macho

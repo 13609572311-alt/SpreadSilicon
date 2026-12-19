@@ -1,0 +1,202 @@
+diff --git a/osfmk/arm64/caches_asm.s b/osfmk/arm64/caches_asm.s
+--- a/osfmk/arm64/caches_asm.s
++++ b/osfmk/arm64/caches_asm.s
+@@ -86,34 +86,8 @@
+ #if  defined(APPLE_ARM64_ARCH_FAMILY)
+ 	/* "Fully Coherent." */
+ #else /* !defined(APPLE_ARM64_ARCH_FAMILY) */
+-	mov		x0, #0
+-	mov		x9, #(1 << MMU_I7SET)
+-	mov		x10, #(1 << (MMU_NSET + MMU_I7SET))
+-	mov		x11, #(1 << MMU_I7WAY)
+-L_cpcd_dcacheway:
+-L_cpcd_dcacheline:
+-	dc		csw, x0								// clean dcache line by way/set
+-	add		x0, x0, x9							// increment set index
+-	tst		x0, #(1 << (MMU_NSET + MMU_I7SET))	// look for overflow
+-	b.eq	L_cpcd_dcacheline
+-	bic		x0, x0, x10							// clear set overflow
+-	adds	x0, x0, x11							// increment way
+-	b.cc	L_cpcd_dcacheway					// loop
+-#if __ARM_L2CACHE__
+-	mov		x0, #2
+-	mov		x9, #(1 << L2_I7SET)
+-	mov		x10, #(1 << (L2_NSET + L2_I7SET))
+-	mov		x11, #(1 << L2_I7WAY)
+-L_cpcd_l2dcacheway:
+-L_cpcd_l2dcacheline:
+-	dc		csw, x0								// clean dcache line by way/set
+-	add		x0, x0, x9							// increment set index
+-	tst		x0, #(1 << (L2_NSET + L2_I7SET))	// look for overflow
+-	b.eq	L_cpcd_l2dcacheline
+-	bic		x0, x0, x10							// clear set overflow
+-	adds	x0, x0, x11							// increment way
+-	b.cc	L_cpcd_l2dcacheway					// loop
+-#endif
++	mov		w0, #0
++	b		L_dcache_set_way
+ #endif /* defined(APPLE_ARM64_ARCH_FAMILY) */
+ 	dsb		sy
+ 	ret
+@@ -130,19 +104,8 @@
+ #if defined(APPLE_ARM64_ARCH_FAMILY)
+ 	/* "Fully Coherent." */
+ #else /* !defined(APPLE_ARM64_ARCH_FAMILY) */
+-	mov		x0, #0
+-	mov		x9, #(1 << MMU_I7SET)
+-	mov		x10, #(1 << (MMU_NSET + MMU_I7SET))
+-	mov		x11, #(1 << MMU_I7WAY)
+-L_cpud_dcacheway:
+-L_cpud_dcacheline:
+-	dc		csw, x0								// clean dcache line by way/set
+-	add		x0, x0, x9							// increment set index
+-	tst		x0, #(1 << (MMU_NSET + MMU_I7SET))	// look for overflow
+-	b.eq	L_cpud_dcacheline
+-	bic		x0, x0, x10							// clear set overflow
+-	adds	x0, x0, x11							// increment way
+-	b.cc	L_cpud_dcacheway					// loop
++	mov		w0, #2
++	b		L_dcache_set_way
+ #endif /* defined(APPLE_ARM64_ARCH_FAMILY) */
+ 	dsb sy
+ 	ret
+@@ -181,6 +144,10 @@
+  */
+ 	.text
+ 	.align 2
++#if !defined(APPLE_ARM64_ARCH_FAMILY)
++	.globl EXT(CleanPoC_DcacheRegion_Force_nopreempt_nohid)
++LEXT(CleanPoC_DcacheRegion_Force_nopreempt_nohid)
++#endif
+ LEXT(CleanPoC_DcacheRegion_internal)
+ 	ARM64_STACK_PROLOG
+ 	PUSH_FRAME
+@@ -285,34 +252,8 @@
+ #if defined(APPLE_ARM64_ARCH_FAMILY)
+ 	/* "Fully Coherent." */
+ #else /* !defined(APPLE_ARM64_ARCH_FAMILY) */
+-	mov		x0, #0
+-	mov		x9, #(1 << MMU_I7SET)
+-	mov		x10, #(1 << (MMU_NSET + MMU_I7SET))
+-	mov		x11, #(1 << MMU_I7WAY)
+-L_fpcd_dcacheway:
+-L_fpcd_dcacheline:
+-	dc		cisw, x0							// clean invalidate dcache line by way/set
+-	add		x0, x0, x9							// increment set index
+-	tst		x0, #(1 << (MMU_NSET + MMU_I7SET))	// look for overflow
+-	b.eq	L_fpcd_dcacheline
+-	bic		x0, x0, x10							// clear set overflow
+-	adds	x0, x0, x11							// increment way
+-	b.cc	L_fpcd_dcacheway					// loop
+-#if __ARM_L2CACHE__
+-	mov		x0, #2
+-	mov		x9, #(1 << L2_I7SET)
+-	mov		x10, #(1 << (L2_NSET + L2_I7SET))
+-	mov		x11, #(1 << L2_I7WAY)
+-L_fpcd_l2dcacheway:
+-L_fpcd_l2dcacheline:
+-	dc		cisw, x0							// clean invalide dcache line by way/set
+-	add		x0, x0, x9							// increment set index
+-	tst		x0, #(1 << (L2_NSET + L2_I7SET))	// look for overflow
+-	b.eq	L_fpcd_l2dcacheline
+-	bic		x0, x0, x10							// clear set overflow
+-	adds	x0, x0, x11							// increment way
+-	b.cc	L_fpcd_l2dcacheway					// loop
+-#endif
++	mov		w0, #1
++	b		L_dcache_set_way
+ #endif /* defined(APPLE_ARM64_ARCH_FAMILY) */
+ 	dsb		sy
+ 	ret
+@@ -329,22 +270,75 @@
+ #if defined(APPLE_ARM64_ARCH_FAMILY)
+ 	/* "Fully Coherent." */
+ #else /* !defined(APPLE_ARM64_ARCH_FAMILY) */
+-	mov		x0, #0
+-	mov		x9, #(1 << MMU_I7SET)
+-	mov		x10, #(1 << (MMU_NSET + MMU_I7SET))
+-	mov		x11, #(1 << MMU_I7WAY)
+-L_fpud_way:
+-L_fpud_line:
+-	dc		cisw, x0							// clean invalidate dcache line by way/set
+-	add		x0, x0, x9							// increment set index
+-	tst		x0, #1 << (MMU_NSET + MMU_I7SET)	// look for overflow
+-	b.eq	L_fpud_line
+-	bic		x0, x0, x10							// clear set overflow
+-	adds	x0, x0, x11							// increment way
+-	b.cc	L_fpud_way							// loop
+-#endif /* defined(APPLE_ARM64_ARCH_FAMILY) */
+-	dsb		sy
+-	ret
++	mov		w0, #3
++	b		L_dcache_set_way
++#endif /* defined(APPLE_ARM64_ARCH_FAMILY) */
++	dsb		sy
++	ret
++
++#if !defined(APPLE_ARM64_ARCH_FAMILY)
++	.text
++	.align 2
++// CSSELR/CCSIDR selection must remain on one CPU without interrupt-time changes.
++L_dcache_set_way:
++	mrs		x12, DAIF
++	msr		DAIFSet, #3
++	mrs		x13, CSSELR_EL1
++	dsb		sy
++	mrs		x3, CLIDR_EL1
++	tbnz	w0, #1, L_dcache_louis
++	ubfx	w1, w3, #24, #3
++	b		L_dcache_level_limit
++L_dcache_louis:
++	ubfx	w1, w3, #21, #3
++L_dcache_level_limit:
++	lsl		w1, w1, #1
++	cbz	w1, L_dcache_finished
++	mov		w2, #0
++L_dcache_level:
++	add		w4, w2, w2, lsr #1
++	lsr		x4, x3, x4
++	and		w4, w4, #7
++	cbz	w4, L_dcache_finished
++	cmp		w4, #2
++	b.lt	L_dcache_next_level
++	msr		CSSELR_EL1, x2
++	isb		sy
++	mrs		x4, CCSIDR_EL1
++	and		w5, w4, #7
++	add		w5, w5, #4
++	ubfx	w6, w4, #3, #10
++	clz		w7, w6
++	ubfx	w8, w4, #13, #15
++L_dcache_way:
++	mov		w9, w8
++L_dcache_set:
++	lsl		w10, w6, w7
++	lsl		w11, w9, w5
++	orr		w10, w10, w11
++	orr		w10, w10, w2
++	tbnz	w0, #0, L_dcache_flush
++	dc		csw, x10
++	b		L_dcache_next_set
++L_dcache_flush:
++	dc		cisw, x10
++L_dcache_next_set:
++	subs	w9, w9, #1
++	b.ge	L_dcache_set
++	subs	w6, w6, #1
++	b.ge	L_dcache_way
++	dsb		sy
++L_dcache_next_level:
++	add		w2, w2, #2
++	cmp		w2, w1
++	b.lo	L_dcache_level
++L_dcache_finished:
++	dsb		sy
++	msr		CSSELR_EL1, x13
++	isb		sy
++	msr		DAIF, x12
++	ret
++#endif
+ 
+ /*
+  *	void FlushPoC_DcacheRegion(vm_offset_t va, unsigned length)

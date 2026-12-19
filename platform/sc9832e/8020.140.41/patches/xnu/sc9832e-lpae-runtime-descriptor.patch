@@ -1,0 +1,132 @@
+diff --git a/osfmk/arm/arm_lpae.h b/osfmk/arm/arm_lpae.h
+index 04626ff..c572005 100644
+--- a/osfmk/arm/arm_lpae.h
++++ b/osfmk/arm/arm_lpae.h
+@@ -13,6 +13,7 @@
+ #define ARM_LPAE_BLOCK_BYTES           (UINT64_C(1) << ARM_LPAE_BLOCK_SHIFT)
+ #define ARM_LPAE_TABLE_ENTRIES         (ARM_LPAE_PAGE_BYTES / sizeof(uint64_t))
+ #define ARM_LPAE_OUTPUT_MASK           UINT64_C(0x000000fffffff000)
++#define ARM_LPAE_STAGE1_VALID          UINT64_C(1)
+ #define ARM_LPAE_STAGE1_TABLE          UINT64_C(3)
+ #define ARM_LPAE_STAGE1_BLOCK          UINT64_C(1)
+ #define ARM_LPAE_STAGE1_PAGE           UINT64_C(3)
+@@ -61,6 +62,29 @@ arm_lpae_write_ttbr0(uint64_t root, uint8_t asid)
+ 	__asm__ volatile("dsb ish\n\tmcrr p15, 0, %0, %1, c2\n\tisb"
+ 	    :: "r"((uint32_t)ttbr), "r"((uint32_t)(ttbr >> 32)) : "memory");
+ }
++
++// Writers to the same 8-byte slot, including shared aliases, use the same lock.
++// This applies to coherent table memory in one inner-shareable domain. The
++// entry must be independently replaceable and may be temporarily unmapped.
++static inline void
++arm_lpae_replace_descriptor(uint64_t *entry, uint64_t descriptor)
++{
++	uint64_t previous = __atomic_load_n(entry, __ATOMIC_RELAXED);
++	if (previous == descriptor) {
++		return;
++	}
++	if (previous & ARM_LPAE_STAGE1_VALID) {
++		__atomic_store_n(entry, 0, __ATOMIC_RELAXED);
++		// Shared subtrees may appear at more than one virtual address.
++		uint32_t ignored = 0;
++		__asm__ volatile("dsb ishst\n\tmcr p15, 0, %0, c8, c3, 0\n\tdsb ish\n\tisb"
++		    :: "r"(ignored) : "memory");
++	}
++	if (descriptor != 0 || !(previous & ARM_LPAE_STAGE1_VALID)) {
++		__atomic_store_n(entry, descriptor, __ATOMIC_RELEASE);
++		__asm__ volatile("dsb ishst\n\tisb" ::: "memory");
++	}
++}
+ #endif
+ 
+ typedef const uint64_t *(*arm_lpae_table_lookup_t)(uint64_t, void *);
+diff --git a/osfmk/arm/arm_lpae_bootstrap.h b/osfmk/arm/arm_lpae_bootstrap.h
+index 725bae2..a5d563a 100644
+--- a/osfmk/arm/arm_lpae_bootstrap.h
++++ b/osfmk/arm/arm_lpae_bootstrap.h
+@@ -9,6 +9,43 @@ struct arm_lpae_phys_range {
+ 	uint64_t size;
+ };
+ 
++// The ADT gives little-endian (base, size) pairs at 4-byte alignment.
++static inline bool
++arm_lpae_import_memory_ranges(const uint32_t *words, size_t bytes,
++    struct arm_lpae_phys_range *ranges, size_t capacity, size_t *count,
++    struct arm_lpae_phys_range boot_window)
++{
++	const size_t record_bytes = 4 * sizeof(*words);
++	const uint64_t physical_limit = ARM_LPAE_OUTPUT_MASK + ARM_LPAE_PAGE_BYTES;
++	const uint64_t boot_end = boot_window.base + boot_window.size;
++	uint64_t previous_end = 0;
++	size_t used = 0;
++
++	*count = 0;
++	if (bytes % record_bytes != 0 || boot_window.size == 0 || boot_window.base >= physical_limit ||
++	    boot_window.size > physical_limit - boot_window.base) {
++		return false;
++	}
++
++	for (size_t offset = 0; offset < bytes; offset += record_bytes, words += 4) {
++		uint64_t base = ((uint64_t)words[1] << 32) | words[0];
++		uint64_t size = ((uint64_t)words[3] << 32) | words[2];
++		if (base == 0 && size == 0) {
++			continue;
++		}
++		if (size == 0 || ((base | size) & (ARM_LPAE_PAGE_BYTES - 1)) != 0 ||
++		    base >= physical_limit || size > physical_limit - base ||
++		    base < previous_end || (base < boot_end && base + size > boot_window.base) ||
++		    used == capacity) {
++			return false;
++		}
++		ranges[used++] = (struct arm_lpae_phys_range){ base, size };
++		previous_end = base + size;
++	}
++	*count = used;
++	return true;
++}
++
+ struct arm_lpae_bootstrap {
+ 	arm_lpae_table_t *tables;
+ 	uint64_t table_phys;
+diff --git a/osfmk/arm/pmap.c b/osfmk/arm/pmap.c
+index 4ccb90d..c415671 100644
+--- a/osfmk/arm/pmap.c
++++ b/osfmk/arm/pmap.c
+@@ -13557,6 +13557,37 @@ pmap_test(void)
+ 	T_ASSERT(isolated, "Only the LPAE resume roots contain the identity trampoline");
+ 	T_ASSERT(exhausted, "Stop when the LPAE page-table pool is exhausted");
+ 	T_ASSERT(crossed, "Map both sides of an identity range crossing the TTBR split");
++	const uint32_t outside[] = {
++		0x81000000, 0, 0x1000, 0,
++		0, 1, 0x40000, 0,
++		0, 0, 0, 0,
++	};
++	struct arm_lpae_phys_range available[2];
++	size_t available_count;
++	const struct arm_lpae_phys_range boot = { 0xc0000000, 0x20000000 };
++	bool imported = arm_lpae_import_memory_ranges(outside, sizeof(outside), available,
++	    sizeof(available) / sizeof(available[0]), &available_count, boot) &&
++	    available_count == 2 && available[0].base == 0x81000000 &&
++	    available[1].base == UINT64_C(0x100000000) && available[1].size == 0x40000;
++	const struct arm_lpae_phys_range conflict = { 0x81000000, 0x1000 };
++	bool overlap = !arm_lpae_import_memory_ranges(outside, sizeof(outside), available,
++	    sizeof(available) / sizeof(available[0]), &available_count, conflict) && available_count == 0;
++	T_ASSERT(imported && overlap, "Consume low and high ADT RAM ranges without aliasing the boot window");
++	// Exercise the same atomic write used for live table entries on an
++	// unpublished descriptor, including a compressed software marker.
++	uint64_t descriptor __attribute__((aligned(sizeof(uint64_t)))) = 0;
++	const uint64_t first = UINT64_C(0x0060000100000703);
++	const uint64_t second = UINT64_C(0x006000013fffc783);
++	const uint64_t marker = UINT64_C(1) << 63;
++	arm_lpae_replace_descriptor(&descriptor, first);
++	bool inserted = descriptor == first;
++	arm_lpae_replace_descriptor(&descriptor, second);
++	bool replaced = descriptor == second;
++	arm_lpae_replace_descriptor(&descriptor, marker);
++	bool removed = descriptor == marker;
++	arm_lpae_replace_descriptor(&descriptor, 0);
++	T_ASSERT(inserted && replaced && removed && descriptor == 0,
++	    "Update full LPAE descriptors without losing high bits or invalid software markers");
+ #endif /* __arm64__ */
+ 	T_PASS("completed pmap_test successfully");
+ 	return KERN_SUCCESS;

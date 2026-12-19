@@ -1,0 +1,69 @@
+diff --git a/libkern/c++/OSKext.cpp b/libkern/c++/OSKext.cpp
+--- a/libkern/c++/OSKext.cpp
++++ b/libkern/c++/OSKext.cpp
+@@ -73,6 +73,11 @@
+ 
+ #include <libkern/OSKextLibPrivate.h>
+ #include <libkern/c++/OSKext.h>
++
++#if CONFIG_MACF
++extern "C" int mac_late;
++extern "C" __attribute__((used)) const uint32_t kernel_prelink_security_init_version = 1;
++#endif
+ #include <libkern/c++/OSLib.h>
+ 
+ #include <IOKit/IOLib.h>
+@@ -7531,6 +7536,53 @@
+ 	result = OSRuntimeInitializeCPP(this);
+ 	if (result == KERN_SUCCESS) {
+ 		result = startfunc(kmod_info, kmodStartData);
++	}
++
++	{
++		// Policy initialization must precede the lockdown of its constant storage.
++		OSObject *earlyInitProperty = getPropertyForHostArch("_KernelPrelinkEarlySecurityInit");
++		if (result == KERN_SUCCESS && earlyInitProperty) {
++#if CONFIG_MACF
++			OSNumber *earlyInit = OSDynamicCast(OSNumber, earlyInitProperty);
++			uintptr_t target = 0;
++			if (!earlyInit || !isPrelinked() || mac_late ||
++			    getPropertyForHostArch(kAppleSecurityExtensionKey) != kOSBooleanTrue ||
++			    __builtin_add_overflow(earlyInit->unsigned64BitValue(), vm_kernel_slide, &target)) {
++				panic("KernelPrelink: invalid early security initializer or phase");
++			}
++#if __arm__
++			if (!(target & 1)) {
++				panic("KernelPrelink: early initializer requires Thumb code");
++			}
++			uintptr_t codeAddress = target & ~(uintptr_t)1;
++			const uintptr_t instructionSize = 2;
++#else
++			if (target & 3) {
++				panic("KernelPrelink: unaligned early initializer");
++			}
++			uintptr_t codeAddress = target;
++			const uintptr_t instructionSize = 4;
++#endif
++			bool executable = false;
++			kernel_mach_header_t *header = (kernel_mach_header_t *)kmod_info->address;
++			for (kernel_segment_command_t *segment = firstsegfromheader(header);
++			    segment; segment = nextsegfromheader(header, segment)) {
++				if (segment->initprot == (VM_PROT_READ | VM_PROT_EXECUTE) &&
++				    !(segment->maxprot & VM_PROT_WRITE) && segment->vmsize >= instructionSize &&
++				    codeAddress >= segment->vmaddr &&
++				    codeAddress - segment->vmaddr <= segment->vmsize - instructionSize) {
++					executable = true;
++					break;
++				}
++			}
++			if (!executable) {
++				panic("KernelPrelink: early initializer outside module code");
++			}
++			((void (*)(void))target)();
++#else
++			panic("KernelPrelink: early initializer requires MAC framework");
++#endif
++		}
+ 	}
+ 
+ 	flags.starting = 0;

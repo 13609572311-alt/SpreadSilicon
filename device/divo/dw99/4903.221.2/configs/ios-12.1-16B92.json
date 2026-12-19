@@ -1,0 +1,902 @@
+{
+  "platform_config": "platform/sc9832e/4903.221.2/configs/build.json",
+  "device_tree": "device/divo/dw99/4903.221.2/configs/adt.xdts",
+  "patch_dir": [],
+  "local_kext": [
+    "DW99Touch",
+    "DW99Buttons"
+  ],
+  "imports": {
+    "SC9832EMusb": {
+      "__ZN21IOUSBDeviceControllerC2EPK11OSMetaClass": 18446744005093104700,
+      "__ZN21IOUSBDeviceControllerD2Ev": 18446744005093104736,
+      "__ZN21IOUSBDeviceController10gMetaClassE": 18446744005114834616,
+      "__ZTV21IOUSBDeviceController": 18446744005105695936,
+      "__ZNK21IOUSBDeviceController12getMetaClassEv": 18446744005093104748,
+      "__ZN21IOUSBDeviceController4freeEv": 18446744005093110412,
+      "__ZN21IOUSBDeviceController13setPropertiesEP8OSObject": 18446744005093140960,
+      "__ZN21IOUSBDeviceController5startEP9IOService": 18446744005093106872,
+      "__ZN21IOUSBDeviceController4stopEP9IOService": 18446744005093110048,
+      "SC9832EUsbBaseSlot538": 18446744005093110528,
+      "SC9832EUsbBaseSlot540": 18446744005093110712,
+      "SC9832EUsbBaseSlot548": 18446744005093110980,
+      "SC9832EUsbBaseSlot550": 18446744005093111172,
+      "SC9832EUsbBaseSlot558": 18446744005093110644,
+      "SC9832EUsbBaseSlot560": 18446744005093110844,
+      "SC9832EUsbBaseSlot568": 18446744005093111112,
+      "SC9832EUsbBaseSlot578": 18446744005093104824,
+      "SC9832EUsbBaseSlot5d8": 18446744005093121288,
+      "SC9832EUsbBaseSlot5e0": 18446744005093121812,
+      "SC9832EUsbBaseSlot5f8": 18446744005093112160,
+      "SC9832EUsbBaseSlot600": 18446744005093126704,
+      "SC9832EUsbBaseSlot608": 18446744005093127076,
+      "SC9832EUsbBaseSlot610": 18446744005093127576,
+      "SC9832EUsbBaseSlot620": 18446744005093112832,
+      "SC9832EUsbBaseSlot628": 18446744005093152652,
+      "SC9832EUsbBaseSlot638": 18446744005093155068,
+      "SC9832EUsbBaseSlot640": 18446744005093127872,
+      "SC9832EUsbBaseSlot648": 18446744005093126908,
+      "SC9832EUsbBaseSlot650": 18446744005093112200,
+      "SC9832EUsbBaseSlot658": 18446744005093113280,
+      "SC9832EUsbBaseSlot660": 18446744005093113288,
+      "SC9832EUsbBaseSlot668": 18446744005093113352,
+      "SC9832EUsbBaseSlot670": 18446744005093113404,
+      "SC9832EUsbBaseSlot678": 18446744005093112208,
+      "SC9832EUsbBaseSlot680": 18446744005093113220,
+      "SC9832EUsbBaseSlot688": 18446744005093113276,
+      "SC9832EUsbBaseSlot690": 18446744005093122344,
+      "SC9832EUsbBaseSlot698": 18446744005093122424,
+      "SC9832EUsbBaseSlot6a0": 18446744005093123284,
+      "SC9832EUsbBaseSlot6a8": 18446744005093122904,
+      "SC9832EUsbBaseSlot6b0": 18446744005093123696,
+      "SC9832EUsbBaseSlot6b8": 18446744005093113536,
+      "SC9832EUsbBaseSlot6c0": 18446744005093105368,
+      "SC9832EUsbBaseSlot6c8": 18446744005093113552,
+      "SC9832EUsbBaseSlot6d0": 18446744005093114584,
+      "SC9832EUsbBaseSlot6e0": 18446744005093115260,
+      "SC9832EUsbBaseSlot6e8": 18446744005093115308,
+      "SC9832EUsbBaseSlot6f0": 18446744005093115324,
+      "SC9832EUsbBaseSlot6f8": 18446744005093151728,
+      "SC9832EUsbBaseSlot700": 18446744005093155056,
+      "_SC9832EUsbInitialize": 18446744005093111180,
+      "_SC9832EUsbCompleteRequest": 18446744005093111444,
+      "_SC9832EUsbResetControl": 18446744005093079324,
+      "_SC9832EUsbInputSetup": 18446744005093080824,
+      "_SC9832EUsbInputData": 18446744005093084928,
+      "_SC9832EUsbProcessSetup": 18446744005093083256,
+      "_SC9832EUsbHandleReset": 18446744005093127076,
+      "_SC9832EUsbAltCount": 18446744005093054584,
+      "_SC9832EUsbEndpointCount": 18446744005093054676,
+      "_SC9832EUsbEndpoint": 18446744005093054780,
+      "_SC9832EUsbEndpointDirection": 18446744005093071140,
+      "_SC9832EUsbCableConnect": 18446744005093127872,
+      "_SC9832EUsbCableDisconnect": 18446744005093126908,
+      "_SC9832EUsbSuspend": 18446744005093126704,
+      "_SC9832EUsbResume": 18446744005093127576
+    },
+    "UsbSerial": {
+      "_UsbSerialSetClass": 18446744005093055528,
+      "_UsbSerialPublish": 18446744005093055880,
+      "_UsbSerialCreatePipe": 18446744005093061220,
+      "_UsbSerialAllocate": 18446744005093061556,
+      "_UsbSerialPipeIO": 18446744005093073996,
+      "_UsbSerialPipeAbort": 18446744005093074284,
+      "_UsbSerialSetRequestHandler": 18446744005093056456,
+      "_UsbSerialClearRequestHandler": 18446744005093056840,
+      "_UsbSerialSetDescriptors": 18446744005093064288
+    },
+    "SC9832EDisplay": {
+      "__ZN19IOMobileFramebufferC2EPK11OSMetaClass": 18446744005094319712,
+      "__ZN19IOMobileFramebufferD2Ev": 18446744005094319748,
+      "__ZN19IOMobileFramebuffer10gMetaClassE": 18446744005114967048,
+      "__ZTV19IOMobileFramebuffer": 18446744005105994240,
+      "__ZNK19IOMobileFramebuffer12getMetaClassEv": 18446744005094319760,
+      "__ZN19IOMobileFramebuffer4freeEv": 18446744005094322584,
+      "__ZN19IOMobileFramebuffer4initEP12OSDictionary": 18446744005094322452,
+      "__ZN19IOMobileFramebuffer13setPropertiesEP8OSObject": 18446744005094343372,
+      "__ZN19IOMobileFramebuffer18systemWillShutdownEj": 18446744005094330368,
+      "__ZN19IOMobileFramebuffer5probeEP9IOServicePi": 18446744005094322600,
+      "__ZN19IOMobileFramebuffer5startEP9IOService": 18446744005094322904,
+      "__ZN19IOMobileFramebuffer4stopEP9IOService": 18446744005094326196,
+      "__ZNK19IOMobileFramebuffer11getWorkLoopEv": 18446744005094333252,
+      "__ZN19IOMobileFramebuffer13newUserClientEP4taskPvjPP12IOUserClient": 18446744005094327308,
+      "__ZN19IOMobileFramebuffer13setPowerStateEmP9IOService": 18446744005094351068,
+      "SC9832EDisplayBaseSlot538": 18446744005094366944,
+      "SC9832EDisplayBaseSlot540": 18446744005094327556,
+      "SC9832EDisplayBaseSlot548": 18446744005094333036,
+      "SC9832EDisplayBaseSlot550": 18446744005094333236,
+      "SC9832EDisplayBaseSlot558": 18446744005094333240,
+      "SC9832EDisplayBaseSlot560": 18446744005094333260,
+      "SC9832EDisplayBaseSlot568": 18446744005094333296,
+      "SC9832EDisplayBaseSlot570": 18446744005094343824,
+      "SC9832EDisplayBaseSlot578": 18446744005094335572,
+      "SC9832EDisplayBaseSlot580": 18446744005094336248,
+      "SC9832EDisplayBaseSlot588": 18446744005094338052,
+      "SC9832EDisplayBaseSlot590": 18446744005094342828,
+      "SC9832EDisplayBaseSlot598": 18446744005094353260,
+      "SC9832EDisplayBaseSlot5a0": 18446744005094353464,
+      "SC9832EDisplayBaseSlot5a8": 18446744005094351284,
+      "SC9832EDisplayBaseSlot5b0": 18446744005094333244,
+      "SC9832EDisplayBaseSlot5b8": 18446744005094351296,
+      "SC9832EDisplayBaseSlot5c0": 18446744005094352776,
+      "SC9832EDisplayBaseSlot5c8": 18446744005094333272,
+      "SC9832EDisplayBaseSlot5d0": 18446744005094352888,
+      "SC9832EDisplayBaseSlot5d8": 18446744005094353056,
+      "SC9832EDisplayBaseSlot5e0": 18446744005094351308,
+      "SC9832EDisplayBaseSlot5e8": 18446744005094351592,
+      "SC9832EDisplayBaseSlot5f0": 18446744005094352316,
+      "SC9832EDisplayBaseSlot5f8": 18446744005094352672,
+      "SC9832EDisplayBaseSlot600": 18446744005094348464,
+      "SC9832EDisplayBaseSlot608": 18446744005094348476,
+      "SC9832EDisplayBaseSlot610": 18446744005094348488,
+      "SC9832EDisplayBaseSlot618": 18446744005094348688,
+      "SC9832EDisplayBaseSlot620": 18446744005094348512,
+      "SC9832EDisplayBaseSlot628": 18446744005094348500,
+      "SC9832EDisplayBaseSlot630": 18446744005094348536,
+      "SC9832EDisplayBaseSlot638": 18446744005094348524,
+      "SC9832EDisplayBaseSlot640": 18446744005094348572,
+      "SC9832EDisplayBaseSlot648": 18446744005094348592,
+      "SC9832EDisplayBaseSlot650": 18446744005094348604,
+      "SC9832EDisplayBaseSlot658": 18446744005094348676,
+      "SC9832EDisplayBaseSlot660": 18446744005094348692,
+      "SC9832EDisplayBaseSlot668": 18446744005094349048,
+      "SC9832EDisplayBaseSlot680": 18446744005094350112,
+      "SC9832EDisplayBaseSlot688": 18446744005094350304,
+      "SC9832EDisplayBaseSlot690": 18446744005094350500,
+      "SC9832EDisplayBaseSlot698": 18446744005094350656,
+      "SC9832EDisplayBaseSlot6a0": 18446744005094327940,
+      "SC9832EDisplayBaseSlot6a8": 18446744005094335900,
+      "SC9832EDisplayBaseSlot6b0": 18446744005094363804,
+      "SC9832EDisplayBaseSlot6b8": 18446744005094363812,
+      "SC9832EDisplayBaseSlot6c0": 18446744005094363824,
+      "SC9832EDisplayBaseSlot6c8": 18446744005094363836,
+      "SC9832EDisplayBaseSlot6d0": 18446744005094363848,
+      "SC9832EDisplayBaseSlot6d8": 18446744005094363860,
+      "SC9832EDisplayBaseSlot6e0": 18446744005094363872,
+      "SC9832EDisplayBaseSlot6e8": 18446744005094363884,
+      "SC9832EDisplayBaseSlot6f0": 18446744005094363896,
+      "SC9832EDisplayBaseSlot6f8": 18446744005094363908,
+      "SC9832EDisplayBaseSlot700": 18446744005094366952,
+      "SC9832EDisplayBaseSlot708": 18446744005094366964,
+      "SC9832EDisplayBaseSlot710": 18446744005094366976,
+      "SC9832EDisplayBaseSlot718": 18446744005094366988,
+      "SC9832EDisplayBaseSlot720": 18446744005094367000,
+      "SC9832EDisplayBaseSlot728": 18446744005094367012,
+      "SC9832EDisplayBaseSlot730": 18446744005094367024,
+      "SC9832EDisplayBaseSlot738": 18446744005094367036,
+      "SC9832EDisplayBaseSlot740": 18446744005094367048,
+      "SC9832EDisplayBaseSlot748": 18446744005094367060,
+      "SC9832EDisplayBaseSlot750": 18446744005094367072,
+      "SC9832EDisplayBaseSlot758": 18446744005094367084,
+      "SC9832EDisplayBaseSlot760": 18446744005094367096,
+      "SC9832EDisplayBaseSlot768": 18446744005094367108,
+      "SC9832EDisplayBaseSlot770": 18446744005094367120,
+      "SC9832EDisplayBaseSlot778": 18446744005094367132,
+      "SC9832EDisplayBaseSlot780": 18446744005094367144,
+      "SC9832EDisplayBaseSlot788": 18446744005094367156,
+      "SC9832EDisplayBaseSlot790": 18446744005094367168,
+      "SC9832EDisplayBaseSlot798": 18446744005094367180,
+      "SC9832EDisplayBaseSlot7a0": 18446744005094367192,
+      "SC9832EDisplayBaseSlot7a8": 18446744005094367204,
+      "SC9832EDisplayBaseSlot7b0": 18446744005094367216,
+      "SC9832EDisplayBaseSlot7b8": 18446744005094367228,
+      "SC9832EDisplayBaseSlot7c0": 18446744005094367240,
+      "SC9832EDisplayBaseSlot7c8": 18446744005094367252,
+      "SC9832EDisplayBaseSlot7d0": 18446744005094367264,
+      "SC9832EDisplayBaseSlot7d8": 18446744005094367276,
+      "SC9832EDisplayBaseSlot7e0": 18446744005094367288,
+      "SC9832EDisplayBaseSlot7e8": 18446744005094367300,
+      "SC9832EDisplayBaseSlot7f0": 18446744005094367312,
+      "SC9832EDisplayBaseSlot7f8": 18446744005094367324,
+      "SC9832EDisplayBaseSlot800": 18446744005094367336,
+      "SC9832EDisplayBaseSlot808": 18446744005094367348,
+      "SC9832EDisplayBaseSlot810": 18446744005094367360,
+      "SC9832EDisplayBaseSlot818": 18446744005094367372,
+      "SC9832EDisplayBaseSlot820": 18446744005094367384,
+      "SC9832EDisplayBaseSlot828": 18446744005094367396,
+      "SC9832EDisplayBaseSlot830": 18446744005094367408,
+      "SC9832EDisplayBaseSlot838": 18446744005094367420,
+      "SC9832EDisplayBaseSlot840": 18446744005094367432,
+      "SC9832EDisplayBaseSlot848": 18446744005094367444,
+      "SC9832EDisplayBaseSlot850": 18446744005094367456,
+      "SC9832EDisplayBaseSlot858": 18446744005094367468,
+      "SC9832EDisplayBaseSlot860": 18446744005094363920,
+      "SC9832EDisplayBaseSlot868": 18446744005094364096,
+      "SC9832EDisplayBaseSlot880": 18446744005094367480,
+      "SC9832EDisplayBaseSlot888": 18446744005094367492,
+      "SC9832EDisplayBaseSlot890": 18446744005094367504,
+      "SC9832EDisplayBaseSlot898": 18446744005094367516,
+      "SC9832EDisplayBaseSlot8a0": 18446744005094367528,
+      "SC9832EDisplayBaseSlot8a8": 18446744005094367540,
+      "SC9832EDisplayBaseSlot8b0": 18446744005094367552,
+      "SC9832EDisplayBaseSlot8b8": 18446744005094367564,
+      "SC9832EDisplayBaseSlot8c0": 18446744005094367576,
+      "SC9832EDisplayBaseSlot8c8": 18446744005094367580,
+      "SC9832EDisplayBaseSlot8d0": 18446744005094367592,
+      "SC9832EDisplayBaseSlot8d8": 18446744005094367604,
+      "SC9832EDisplayBaseSlot8e0": 18446744005094343832,
+      "SC9832EDisplayBaseSlot8e8": 18446744005094343840,
+      "SC9832EDisplayBaseSlot8f0": 18446744005094345480,
+      "SC9832EDisplayBaseSlot8f8": 18446744005094348440,
+      "SC9832EDisplayBaseSlot900": 18446744005094348448,
+      "SC9832EDisplayBaseSlot908": 18446744005094348456,
+      "SC9832EDisplayBaseSlot910": 18446744005094351064,
+      "SC9832EDisplayBaseSlot918": 18446744005094345064,
+      "SC9832EDisplayBaseSlot920": 18446744005094335312,
+      "SC9832EDisplayBaseSlot928": 18446744005094363340,
+      "SC9832EDisplayBaseSlot930": 18446744005094367608,
+      "SC9832EDisplayBaseSlot938": 18446744005094353576,
+      "SC9832EDisplayBaseSlot940": 18446744005094367616,
+      "SC9832EDisplayBaseSlot948": 18446744005094345484,
+      "SC9832EDisplayBaseSlot960": 18446744005094357564,
+      "SC9832EDisplayBaseSlot968": 18446744005094357576,
+      "SC9832EDisplayBaseSlot970": 18446744005094357588,
+      "SC9832EDisplayBaseSlot978": 18446744005094357600,
+      "SC9832EDisplayBaseSlot980": 18446744005094357528,
+      "SC9832EDisplayBaseSlot988": 18446744005094357552,
+      "SC9832EDisplayBaseSlot990": 18446744005094348548,
+      "SC9832EDisplayBaseSlot998": 18446744005094348560,
+      "SC9832EDisplayBaseSlot9a0": 18446744005094359336,
+      "SC9832EDisplayBaseSlot9a8": 18446744005094359936,
+      "SC9832EDisplayBaseSlot9b0": 18446744005094359472,
+      "SC9832EDisplayBaseSlot9b8": 18446744005094360436,
+      "SC9832EDisplayBaseSlot9c0": 18446744005094360664,
+      "SC9832EDisplayBaseSlot9c8": 18446744005094360904,
+      "SC9832EDisplayBaseSlot9d0": 18446744005094361212,
+      "SC9832EDisplayBaseSlot9d8": 18446744005094363336,
+      "SC9832EDisplayBaseSlot9e0": 18446744005094358924,
+      "SC9832EDisplayBaseSlot9e8": 18446744005094358936,
+      "SC9832EDisplayBaseSlot9f0": 18446744005094357540,
+      "SC9832EDisplayBaseSlot9f8": 18446744005094367620,
+      "SC9832EDisplayBaseSlota00": 18446744005094367628,
+      "SC9832EDisplayBaseSlota08": 18446744005094367632,
+      "SC9832EDisplayBaseSlota10": 18446744005094354484,
+      "SC9832EDisplayBaseSlota18": 18446744005094367636,
+      "SC9832EDisplayBaseSlota20": 18446744005094367644,
+      "SC9832EDisplayBaseSlota28": 18446744005094357384,
+      "SC9832EDisplayBaseSlota30": 18446744005094367652,
+      "SC9832EDisplayBaseSlota38": 18446744005094367656,
+      "SC9832EDisplayBaseSlota40": 18446744005094333400,
+      "SC9832EDisplayBaseSlota48": 18446744005094330452,
+      "SC9832EDisplayBaseSlota50": 18446744005094335400,
+      "SC9832EDisplayBaseSlota68": 18446744005094362268,
+      "SC9832EDisplayBaseSlota70": 18446744005094367668,
+      "SC9832EDisplayBaseSlota78": 18446744005094349504,
+      "SC9832EDisplayBaseSlota80": 18446744005094328992,
+      "SC9832EDisplayBaseSlota88": 18446744005094367676,
+      "_SC9832EDisplayCompleteQueuedSwap": 18446744005094360436,
+      "_SC9832EDisplayAbortPreparedSwap": 18446744005094321016,
+      "_SC9832EDisplayNotifyVsync": 18446744005094349820,
+      "_SC9832EDisplayUpdateVsync": 18446744005094349664,
+      "_SC9832EDisplaySurfaceDescriptor": 18446744005093624860,
+      "_SC9832EDisplayReleaseLayer": 18446744005094345812
+    },
+    "AppleKeyStoreState": {},
+    "SoftwareAES": {
+      "__ZN16IOAESAcceleratorC2EPK11OSMetaClass": 18446744005096251452,
+      "__ZN16IOAESAcceleratorD2Ev": 18446744005096251524,
+      "__ZN16IOAESAccelerator10gMetaClassE": 18446744005115036728,
+      "__ZTV16IOAESAccelerator": 18446744005106346672,
+      "__ZNK16IOAESAccelerator12getMetaClassEv": 18446744005096251556,
+      "__ZN16IOAESAccelerator5startEP9IOService": 18446744005096252316,
+      "__ZNK16IOAESAccelerator11getWorkLoopEv": 18446744005096253728,
+      "__ZN16IOAESAccelerator20callPlatformFunctionEPK8OSSymbolbPvS4_S4_S4_": 18446744005096253516,
+      "SoftwareAESBaseSlot560": 18446744005096255396,
+      "SoftwareAESBaseSlot568": 18446744005096255268,
+      "SoftwareAESBaseSlot570": 18446744005096255432,
+      "SoftwareAESBaseSlot578": 18446744005096255444,
+      "SoftwareAESBaseSlot580": 18446744005096256220,
+      "SoftwareAESBaseSlot588": 18446744005096255476,
+      "SoftwareAESBaseSlot590": 18446744005096255772,
+      "SoftwareAESBaseSlot598": 18446744005096255876
+    },
+    "DW99Touch": {
+      "__ZN11IOHIDDeviceC2EPK11OSMetaClass": 18446744005092750476,
+      "__ZN11IOHIDDeviceD2Ev": 18446744005092750512,
+      "__ZN11IOHIDDevice10gMetaClassE": 18446744005114828560,
+      "__ZTV11IOHIDDevice": 18446744005105609968,
+      "__ZNK11IOHIDDevice12getMetaClassEv": 18446744005092750524,
+      "__ZN11IOHIDDevice4freeEv": 18446744005092750712,
+      "__ZN11IOHIDDevice4initEP12OSDictionary": 18446744005092750600,
+      "__ZN11IOHIDDevice5startEP9IOService": 18446744005092751008,
+      "__ZN11IOHIDDevice4stopEP9IOService": 18446744005092752540,
+      "__ZN11IOHIDDevice10handleOpenEP9IOServicejPv": 18446744005092755768,
+      "__ZN11IOHIDDevice11handleCloseEP9IOServicej": 18446744005092756808,
+      "__ZNK11IOHIDDevice12handleIsOpenEPK9IOService": 18446744005092756968,
+      "__ZN11IOHIDDevice18matchPropertyTableEP12OSDictionaryPi": 18446744005092752936,
+      "__ZN11IOHIDDevice7messageEjP9IOServicePv": 18446744005092757528,
+      "__ZN11IOHIDDevice13newUserClientEP4taskPvjP12OSDictionaryPP12IOUserClient": 18446744005092757028,
+      "IOHIDDeviceBaseSlot538": 18446744005092755756,
+      "IOHIDDeviceBaseSlot540": 18446744005092755764,
+      "IOHIDDeviceBaseSlot548": 18446744005092753328,
+      "IOHIDDeviceBaseSlot558": 18446744005092757920,
+      "IOHIDDeviceBaseSlot568": 18446744005092757936,
+      "IOHIDDeviceBaseSlot570": 18446744005092757944,
+      "IOHIDDeviceBaseSlot578": 18446744005092757952,
+      "IOHIDDeviceBaseSlot580": 18446744005092757960,
+      "IOHIDDeviceBaseSlot588": 18446744005092757968,
+      "IOHIDDeviceBaseSlot590": 18446744005092758076,
+      "IOHIDDeviceBaseSlot5a0": 18446744005092758184,
+      "IOHIDDeviceBaseSlot5a8": 18446744005092758332,
+      "IOHIDDeviceBaseSlot5b0": 18446744005092758352,
+      "IOHIDDeviceBaseSlot5b8": 18446744005092762812,
+      "IOHIDDeviceBaseSlot5c0": 18446744005092762492,
+      "IOHIDDeviceBaseSlot5c8": 18446744005092762820,
+      "IOHIDDeviceBaseSlot5d0": 18446744005092762968,
+      "IOHIDDeviceBaseSlot5d8": 18446744005092763156,
+      "IOHIDDeviceBaseSlot5e0": 18446744005092763296,
+      "IOHIDDeviceBaseSlot5e8": 18446744005092763844,
+      "IOHIDDeviceBaseSlot5f0": 18446744005092764496,
+      "IOHIDDeviceBaseSlot5f8": 18446744005092764672,
+      "IOHIDDeviceBaseSlot600": 18446744005092764680,
+      "IOHIDDeviceBaseSlot608": 18446744005092764692,
+      "IOHIDDeviceBaseSlot610": 18446744005092764704,
+      "IOHIDDeviceBaseSlot618": 18446744005092764712,
+      "IOHIDDeviceBaseSlot620": 18446744005092764720,
+      "IOHIDDeviceBaseSlot628": 18446744005092765508,
+      "IOHIDDeviceBaseSlot630": 18446744005092765648,
+      "IOHIDDeviceBaseSlot638": 18446744005092761212,
+      "IOHIDDeviceBaseSlot640": 18446744005092765960,
+      "IOHIDDeviceBaseSlot648": 18446744005092766144,
+      "__ZNK11IOHIDDevice18newTransportStringEv": 18446744005092757912,
+      "__ZNK11IOHIDDevice16newProductStringEv": 18446744005092757928
+    },
+    "DW99Buttons": {
+      "__ZN11IOHIDDeviceC2EPK11OSMetaClass": 18446744005092750476,
+      "__ZN11IOHIDDeviceD2Ev": 18446744005092750512,
+      "__ZN11IOHIDDevice10gMetaClassE": 18446744005114828560,
+      "__ZTV11IOHIDDevice": 18446744005105609968,
+      "__ZNK11IOHIDDevice12getMetaClassEv": 18446744005092750524,
+      "__ZN11IOHIDDevice4freeEv": 18446744005092750712,
+      "__ZN11IOHIDDevice4initEP12OSDictionary": 18446744005092750600,
+      "__ZN11IOHIDDevice5startEP9IOService": 18446744005092751008,
+      "__ZN11IOHIDDevice4stopEP9IOService": 18446744005092752540,
+      "__ZN11IOHIDDevice10handleOpenEP9IOServicejPv": 18446744005092755768,
+      "__ZN11IOHIDDevice11handleCloseEP9IOServicej": 18446744005092756808,
+      "__ZNK11IOHIDDevice12handleIsOpenEPK9IOService": 18446744005092756968,
+      "__ZN11IOHIDDevice18matchPropertyTableEP12OSDictionaryPi": 18446744005092752936,
+      "__ZN11IOHIDDevice7messageEjP9IOServicePv": 18446744005092757528,
+      "__ZN11IOHIDDevice13newUserClientEP4taskPvjP12OSDictionaryPP12IOUserClient": 18446744005092757028,
+      "IOHIDDeviceBaseSlot538": 18446744005092755756,
+      "IOHIDDeviceBaseSlot540": 18446744005092755764,
+      "IOHIDDeviceBaseSlot548": 18446744005092753328,
+      "IOHIDDeviceBaseSlot558": 18446744005092757920,
+      "IOHIDDeviceBaseSlot568": 18446744005092757936,
+      "IOHIDDeviceBaseSlot570": 18446744005092757944,
+      "IOHIDDeviceBaseSlot578": 18446744005092757952,
+      "IOHIDDeviceBaseSlot580": 18446744005092757960,
+      "IOHIDDeviceBaseSlot588": 18446744005092757968,
+      "IOHIDDeviceBaseSlot590": 18446744005092758076,
+      "IOHIDDeviceBaseSlot5a0": 18446744005092758184,
+      "IOHIDDeviceBaseSlot5a8": 18446744005092758332,
+      "IOHIDDeviceBaseSlot5b0": 18446744005092758352,
+      "IOHIDDeviceBaseSlot5b8": 18446744005092762812,
+      "IOHIDDeviceBaseSlot5c0": 18446744005092762492,
+      "IOHIDDeviceBaseSlot5c8": 18446744005092762820,
+      "IOHIDDeviceBaseSlot5d0": 18446744005092762968,
+      "IOHIDDeviceBaseSlot5d8": 18446744005092763156,
+      "IOHIDDeviceBaseSlot5e0": 18446744005092763296,
+      "IOHIDDeviceBaseSlot5e8": 18446744005092763844,
+      "IOHIDDeviceBaseSlot5f0": 18446744005092764496,
+      "IOHIDDeviceBaseSlot5f8": 18446744005092764672,
+      "IOHIDDeviceBaseSlot600": 18446744005092764680,
+      "IOHIDDeviceBaseSlot608": 18446744005092764692,
+      "IOHIDDeviceBaseSlot610": 18446744005092764704,
+      "IOHIDDeviceBaseSlot618": 18446744005092764712,
+      "IOHIDDeviceBaseSlot620": 18446744005092764720,
+      "IOHIDDeviceBaseSlot628": 18446744005092765508,
+      "IOHIDDeviceBaseSlot630": 18446744005092765648,
+      "IOHIDDeviceBaseSlot638": 18446744005092761212,
+      "IOHIDDeviceBaseSlot640": 18446744005092765960,
+      "IOHIDDeviceBaseSlot648": 18446744005092766144,
+      "__ZNK11IOHIDDevice18newTransportStringEv": 18446744005092757912,
+      "__ZNK11IOHIDDevice16newProductStringEv": 18446744005092757928
+    }
+  },
+  "prelink": {
+    "format": "4903",
+    "roots": [
+      "com.apple.kec.corecrypto",
+      "com.apple.filesystems.hfs.kext",
+      "com.apple.AppleFSCompression.AppleFSCompressionTypeZlib",
+      "com.apple.driver.AppleMobileFileIntegrity",
+      "com.apple.filesystems.apfs",
+      "com.apple.iokit.IOUSBDeviceFamily",
+      "com.apple.driver.AppleUSBDeviceMux",
+      "com.apple.iokit.IOMobileGraphicsFamily",
+      "com.apple.driver.ApplePMGR",
+      "com.apple.iokit.IOCryptoAcceleratorFamily",
+      "com.apple.driver.FairPlayIOKit",
+      "com.apple.kext.AppleMatch",
+      "com.apple.security.sandbox",
+      "com.apple.iokit.IOHIDFamily",
+      "com.apple.iokit.IOHIDEventDriver"
+    ],
+    "slide": -33554432,
+    "early_security_initializers": {
+      "com.apple.driver.AppleMobileFileIntegrity": "0xfffffff0061e3e88"
+    },
+    "kernel_pointer_addends": {
+      "0xfffffff006f08cf8": {
+        "symbol": "_kernel_sysctlbyname",
+        "addend": 2
+      },
+      "0xfffffff006f08d08": {
+        "symbol": "_IOMallocAligned",
+        "addend": 2
+      },
+      "0xfffffff006f08d58": {
+        "symbol": "_vm_deallocate",
+        "addend": 2
+      },
+      "0xfffffff006f08d78": {
+        "symbol": "_host_priv_self",
+        "addend": 2
+      },
+      "0xfffffff006f08d88": {
+        "symbol": "_IOLockAlloc",
+        "addend": 2
+      },
+      "0xfffffff006f08e40": {
+        "symbol": "_PAGE_SHIFT_CONST",
+        "addend": 3
+      },
+      "0xfffffff006f08ea0": {
+        "symbol": "_lck_mtx_unlock",
+        "addend": 3
+      },
+      "0xfffffff006f08ec0": {
+        "symbol": "_vm_map_copyout",
+        "addend": 3
+      },
+      "0xfffffff006f08f08": {
+        "symbol": "_lck_rw_lock_exclusive",
+        "addend": 2
+      },
+      "0xfffffff006f08f90": {
+        "symbol": "_microuptime",
+        "addend": 3
+      },
+      "0xfffffff006f08ff0": {
+        "symbol": "_lck_rw_done",
+        "addend": 3
+      },
+      "0xfffffff006f090c0": {
+        "symbol": "_memset",
+        "addend": 3
+      },
+      "0xfffffff006f090c8": {
+        "symbol": "_ipc_port_release_send",
+        "addend": 2
+      },
+      "0xfffffff006f09128": {
+        "symbol": "_vm_map_copy_discard",
+        "addend": 2
+      },
+      "0xfffffff006f09138": {
+        "symbol": "_IOFreeAligned",
+        "addend": 2
+      },
+      "0xfffffff006f09140": {
+        "symbol": "_vm_map_copyin",
+        "addend": 3
+      },
+      "0xfffffff006f09178": {
+        "symbol": "_random",
+        "addend": 2
+      },
+      "0xfffffff006f09240": {
+        "symbol": "_IOLockFree",
+        "addend": 3
+      },
+      "0xfffffff006f09290": {
+        "symbol": "_memmove",
+        "addend": 3
+      },
+      "0xfffffff006f092a8": {
+        "symbol": "_kmem_alloc_external",
+        "addend": 2
+      },
+      "0xfffffff006f09320": {
+        "symbol": "_clock_get_calendar_microtime",
+        "addend": 3
+      },
+      "0xfffffff006f09328": {
+        "symbol": "_strlen",
+        "addend": 2
+      },
+      "0xfffffff006f09338": {
+        "symbol": "_lck_mtx_lock",
+        "addend": 2
+      },
+      "0xfffffff006f09348": {
+        "symbol": "_kmem_free",
+        "addend": 2
+      },
+      "0xfffffff006f09360": {
+        "symbol": "_host_get_special_port",
+        "addend": 3
+      },
+      "0xfffffff006f093e0": {
+        "symbol": "_vm_map_unwire",
+        "addend": 3
+      },
+      "0xfffffff006f093f0": {
+        "symbol": "_vm_map_wire_external",
+        "addend": 3
+      },
+      "0xfffffff006f09430": {
+        "symbol": "_ipc_kernel_map",
+        "addend": 7
+      },
+      "0xfffffff006f09478": {
+        "symbol": "_kernel_map",
+        "addend": 2
+      }
+    },
+    "inline_data": [
+      {
+        "module": "com.apple.driver.FairPlayIOKit",
+        "address": 18446744005097740288,
+        "size": 4,
+        "kind": "indirect-branch-padding"
+      },
+      {
+        "module": "com.apple.driver.FairPlayIOKit",
+        "address": 18446744005097742500,
+        "size": 4,
+        "kind": "indirect-branch-padding"
+      },
+      {
+        "module": "com.apple.driver.FairPlayIOKit",
+        "address": 18446744005097745864,
+        "size": 4,
+        "kind": "indirect-branch-padding"
+      },
+      {
+        "module": "com.apple.driver.FairPlayIOKit",
+        "address": 18446744005097747916,
+        "size": 4,
+        "kind": "indirect-branch-padding"
+      },
+      {
+        "module": "com.apple.driver.FairPlayIOKit",
+        "address": 18446744005097777820,
+        "size": 4,
+        "kind": "indirect-branch-padding"
+      },
+      {
+        "module": "com.apple.driver.FairPlayIOKit",
+        "address": 18446744005097812648,
+        "size": 4,
+        "kind": "indirect-branch-padding"
+      },
+      {
+        "module": "com.apple.driver.FairPlayIOKit",
+        "address": 18446744005097817128,
+        "size": 4,
+        "kind": "indirect-branch-padding"
+      },
+      {
+        "module": "com.apple.driver.FairPlayIOKit",
+        "address": 18446744005097817956,
+        "size": 4,
+        "kind": "indirect-branch-padding"
+      },
+      {
+        "module": "com.apple.driver.FairPlayIOKit",
+        "address": 18446744005097820076,
+        "size": 4,
+        "kind": "indirect-branch-padding"
+      },
+      {
+        "module": "com.apple.driver.FairPlayIOKit",
+        "address": 18446744005097821236,
+        "size": 4,
+        "kind": "indirect-branch-padding"
+      },
+      {
+        "module": "com.apple.driver.FairPlayIOKit",
+        "address": 18446744005097825668,
+        "size": 4,
+        "kind": "indirect-branch-padding"
+      },
+      {
+        "module": "com.apple.driver.FairPlayIOKit",
+        "address": 18446744005097831244,
+        "size": 4,
+        "kind": "indirect-branch-padding"
+      },
+      {
+        "module": "com.apple.driver.FairPlayIOKit",
+        "address": 18446744005097831792,
+        "size": 4,
+        "kind": "indirect-branch-padding"
+      },
+      {
+        "module": "com.apple.driver.FairPlayIOKit",
+        "address": 18446744005097839120,
+        "size": 4,
+        "kind": "indirect-branch-padding"
+      },
+      {
+        "module": "com.apple.driver.FairPlayIOKit",
+        "address": 18446744005097920116,
+        "size": 4,
+        "kind": "indirect-branch-padding"
+      },
+      {
+        "module": "com.apple.driver.FairPlayIOKit",
+        "address": 18446744005097945896,
+        "size": 4,
+        "kind": "indirect-branch-padding"
+      },
+      {
+        "module": "com.apple.driver.FairPlayIOKit",
+        "address": 18446744005097953592,
+        "size": 4,
+        "kind": "indirect-branch-padding"
+      },
+      {
+        "module": "com.apple.driver.FairPlayIOKit",
+        "address": 18446744005097954812,
+        "size": 4,
+        "kind": "indirect-branch-padding"
+      },
+      {
+        "module": "com.apple.driver.FairPlayIOKit",
+        "address": 18446744005097955512,
+        "size": 4,
+        "kind": "indirect-branch-padding"
+      },
+      {
+        "module": "com.apple.driver.FairPlayIOKit",
+        "address": 18446744005097963884,
+        "size": 4,
+        "kind": "indirect-branch-padding"
+      },
+      {
+        "module": "com.apple.driver.FairPlayIOKit",
+        "address": 18446744005097973588,
+        "size": 4,
+        "kind": "indirect-branch-padding"
+      },
+      {
+        "module": "com.apple.driver.FairPlayIOKit",
+        "address": 18446744005097974204,
+        "size": 4,
+        "kind": "indirect-branch-padding"
+      },
+      {
+        "module": "com.apple.driver.FairPlayIOKit",
+        "address": 18446744005097977324,
+        "size": 4,
+        "kind": "indirect-branch-padding"
+      },
+      {
+        "module": "com.apple.driver.FairPlayIOKit",
+        "address": 18446744005097981864,
+        "size": 4,
+        "kind": "indirect-branch-padding"
+      },
+      {
+        "module": "com.apple.driver.FairPlayIOKit",
+        "address": 18446744005097985088,
+        "size": 4,
+        "kind": "indirect-branch-padding"
+      },
+      {
+        "module": "com.apple.driver.FairPlayIOKit",
+        "address": 18446744005097989420,
+        "size": 4,
+        "kind": "indirect-branch-padding"
+      },
+      {
+        "module": "com.apple.driver.FairPlayIOKit",
+        "address": 18446744005097996240,
+        "size": 4,
+        "kind": "indirect-branch-padding"
+      },
+      {
+        "module": "com.apple.driver.FairPlayIOKit",
+        "address": 18446744005098002672,
+        "size": 4,
+        "kind": "indirect-branch-padding"
+      },
+      {
+        "module": "com.apple.driver.FairPlayIOKit",
+        "address": 18446744005098005072,
+        "size": 4,
+        "kind": "indirect-branch-padding"
+      },
+      {
+        "module": "com.apple.driver.FairPlayIOKit",
+        "address": 18446744005098028884,
+        "size": 4,
+        "kind": "indirect-branch-padding"
+      },
+      {
+        "module": "com.apple.driver.FairPlayIOKit",
+        "address": 18446744005098032864,
+        "size": 4,
+        "kind": "indirect-branch-padding"
+      },
+      {
+        "module": "com.apple.driver.FairPlayIOKit",
+        "address": 18446744005098097492,
+        "size": 4,
+        "kind": "indirect-branch-padding"
+      },
+      {
+        "module": "com.apple.kec.Libm",
+        "address": 18446744005094019520,
+        "size": 4,
+        "kind": "exp2f-overflow"
+      },
+      {
+        "module": "com.apple.kec.Libm",
+        "address": 18446744005094019780,
+        "size": 20,
+        "kind": "expf-thresholds"
+      },
+      {
+        "module": "com.apple.kec.Libm",
+        "address": 18446744005094020112,
+        "size": 32,
+        "kind": "exp-thresholds"
+      },
+      {
+        "module": "com.apple.kec.Libm",
+        "address": 18446744005094020160,
+        "size": 2112,
+        "kind": "exp-polynomial-table"
+      },
+      {
+        "module": "com.apple.kec.Libm",
+        "address": 18446744005094022960,
+        "size": 1136,
+        "kind": "sincosf-reduction-table"
+      },
+      {
+        "module": "com.apple.kec.Libm",
+        "address": 18446744005094024784,
+        "size": 8,
+        "kind": "powf-thresholds"
+      },
+      {
+        "module": "com.apple.kec.Libm",
+        "address": 18446744005094024800,
+        "size": 24,
+        "kind": "powf-reduction"
+      },
+      {
+        "module": "com.apple.kec.Libm",
+        "address": 18446744005094025192,
+        "size": 2184,
+        "kind": "log10-polynomial-table"
+      },
+      {
+        "module": "com.apple.kec.Libm",
+        "address": 18446744005094027592,
+        "size": 1088,
+        "kind": "log10f-polynomial-table"
+      },
+      {
+        "module": "com.apple.kec.Libm",
+        "address": 18446744005094029120,
+        "size": 12,
+        "kind": "logf-thresholds"
+      },
+      {
+        "module": "com.apple.kec.Libm",
+        "address": 18446744005094029136,
+        "size": 208,
+        "kind": "trigonometric-reduction"
+      },
+      {
+        "module": "com.apple.kec.Libm",
+        "address": 18446744005094030488,
+        "size": 56,
+        "kind": "sin-polynomial"
+      },
+      {
+        "module": "com.apple.kec.Libm",
+        "address": 18446744005094030740,
+        "size": 56,
+        "kind": "cos-polynomial"
+      },
+      {
+        "module": "com.apple.kec.Libm",
+        "address": 18446744005094032000,
+        "size": 56,
+        "kind": "pow-thresholds"
+      },
+      {
+        "module": "com.apple.kec.Libm",
+        "address": 18446744005094032064,
+        "size": 32,
+        "kind": "pow-scaling"
+      },
+      {
+        "module": "com.apple.kec.Libm",
+        "address": 18446744005094032124,
+        "size": 8,
+        "kind": "fabs-mask"
+      }
+    ],
+    "base_resources": {
+      "com.apple.iokit.IOStorageFamily": {
+        "version": "2.1",
+        "symbols": {
+          "0xfffffff0061a8b04": "__ZN9IOStorage8completeEP19IOStorageCompletioniy"
+        },
+        "classes": [
+          {
+            "name": "IOStorage",
+            "vtable": 18446744005105513536,
+            "vtable_size": 1456,
+            "metaclass": 18446744005114818536,
+            "constructors": [
+              18446744005092477576
+            ],
+            "destructor": 18446744005092477612
+          },
+          {
+            "name": "IOMedia",
+            "vtable": 18446744005105508672,
+            "vtable_size": 1544,
+            "metaclass": 18446744005114818416,
+            "constructors": [
+              18446744005092447696,
+              18446744005092447732
+            ],
+            "destructor": 18446744005092447768
+          },
+          {
+            "name": "IOFilterScheme",
+            "vtable": 18446744005105505400,
+            "vtable_size": 1456,
+            "metaclass": 18446744005114818336,
+            "constructors": [
+              18446744005092442816,
+              18446744005092442852
+            ],
+            "destructor": 18446744005092442888
+          },
+          {
+            "name": "IOBlockStorageDevice",
+            "vtable": 18446744005105499120,
+            "vtable_size": 1536,
+            "metaclass": 18446744005114818136,
+            "constructors": [
+              18446744005092420992
+            ],
+            "destructor": 18446744005092421028
+          },
+          {
+            "name": "IOMediaBSDClient",
+            "vtable": 18446744005105510360,
+            "vtable_size": 1384,
+            "metaclass": 18446744005114818456,
+            "constructors": [
+              18446744005092453620,
+              18446744005092453656
+            ],
+            "destructor": 18446744005092453692
+          },
+          {
+            "name": "IOPartitionScheme",
+            "vtable": 18446744005105511912,
+            "vtable_size": 1480,
+            "metaclass": 18446744005114818496,
+            "constructors": [
+              18446744005092471884,
+              18446744005092471920
+            ],
+            "destructor": 18446744005092471956
+          }
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,43 @@
+{
+  "imports": {
+    "__ZN24IOAccelEventMachineFast210gMetaClassE": 2175070160,
+    "__ZN24IOAccelEventMachineFast2C2EPK11OSMetaClass": 2174947597,
+    "__ZN24IOAccelEventMachineFast2D2Ev": 2174947625,
+    "__ZTV24IOAccelEventMachineFast2": 2175058624,
+    "__ZN24IOAccelEventMachineFast210clearEventEP13sIOAccelEvent": 2174949397,
+    "__ZN24IOAccelEventMachineFast210resetStampEv": 2174948109,
+    "__ZN24IOAccelEventMachineFast211retainEventEP13sIOAccelEvent": 2174948659,
+    "__ZN24IOAccelEventMachineFast211signalStampEij": 2174894465,
+    "__ZN24IOAccelEventMachineFast211stampOffsetEi": 2174893185,
+    "__ZN24IOAccelEventMachineFast212advanceStampEi": 2174947899,
+    "__ZN24IOAccelEventMachineFast212consumeEventEP13sIOAccelEventS1_": 2174951599,
+    "__ZN24IOAccelEventMachineFast212releaseEventEP13sIOAccelEvent": 2174948745,
+    "__ZN24IOAccelEventMachineFast212writeBarrierEPvP13sIOAccelEventP22PanfrostBarrierCommandi": 2174948127,
+    "__ZN24IOAccelEventMachineFast214hasGPUProgressEi": 2174952869,
+    "__ZN24IOAccelEventMachineFast214setStampMemoryEPVj": 2174893189,
+    "__ZN24IOAccelEventMachineFast214submittedStampEi": 2174948037,
+    "__ZN24IOAccelEventMachineFast215getChannelCountEv": 2174893301,
+    "__ZN24IOAccelEventMachineFast215initializeEventEP13sIOAccelEvent": 2174947853,
+    "__ZN24IOAccelEventMachineFast215writeEventStampEiPvP13sIOAccelEventP20PanfrostStampCommand": 2174947983,
+    "__ZN24IOAccelEventMachineFast217addChannelToEventEiP13sIOAccelEvent": 2174951427,
+    "__ZN24IOAccelEventMachineFast217writeCurrentStampEiPvP20PanfrostStampCommand": 2174947961,
+    "__ZN24IOAccelEventMachineFast219signalHardwareErrorEji": 2174894633,
+    "__ZN24IOAccelEventMachineFast220enableStampInterruptEi": 2174894999,
+    "__ZN24IOAccelEventMachineFast221disableStampInterruptEi": 2174895001,
+    "__ZN24IOAccelEventMachineFast221processStampInterruptEv": 2174953173,
+    "__ZN24IOAccelEventMachineFast24initEP22IOGraphicsAccelerator2ji": 2174947729,
+    "__ZN24IOAccelEventMachineFast28getStampEi": 2174948113,
+    "__ZN24IOAccelEventMachineFast28testNameEv": 2174947841,
+    "__ZN24IOAccelEventMachineFast29copyEventEP13sIOAccelEventS1_": 2174951659
+  },
+  "class": {
+    "name": "IOAccelEventMachineFast2",
+    "vtable": 2175058624,
+    "vtable_size": 264,
+    "metaclass": 2175070160,
+    "constructors": [
+      2174947597
+    ],
+    "destructor": 2174947625
+  }
+}

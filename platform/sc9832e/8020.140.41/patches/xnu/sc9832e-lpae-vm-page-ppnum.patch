@@ -1,0 +1,155 @@
+diff --git a/osfmk/vm/vm_page.h b/osfmk/vm/vm_page.h
+--- a/osfmk/vm/vm_page.h
++++ b/osfmk/vm/vm_page.h
+@@ -273,7 +273,7 @@
+ 	    vmp_reusable:1,
+ 	    vmp_written_by_kernel:1;             /* page was written by kernel (i.e. decompressed) */
+ 
+-#if    !defined(__arm__) && !defined(__arm64__)
++#if !defined(__arm64__)
+ 	ppnum_t         vmp_phys_page;        /* Physical page number of the page */
+ #endif
+ };
+@@ -402,7 +402,7 @@
+ }
+ 
+ 
+-#if defined(__arm__) || defined(__arm64__)
++#if defined(__arm64__)
+ 
+ extern  unsigned int vm_first_phys_ppnum;
+ 
+@@ -431,9 +431,7 @@
+ 	assert(ppnum == VM_PAGE_GET_PHYS_PAGE(m));              \
+ 	MACRO_END
+ 
+-#define VM_PAGE_GET_COLOR(m)    (VM_PAGE_GET_PHYS_PAGE(m) & vm_color_mask)
+-
+-#else   /* defined(__arm__) || defined(__arm64__) */
++#else /* defined(__arm64__) */
+ 
+ 
+ struct vm_page_with_ppnum {
+@@ -448,10 +446,14 @@
+ 	(page)->vmp_phys_page = ppnum;          \
+ 	MACRO_END
+ 
++#endif /* defined(__arm64__) */
++
++#if defined(__arm__) || defined(__arm64__)
++#define VM_PAGE_GET_COLOR(m)    (VM_PAGE_GET_PHYS_PAGE(m) & vm_color_mask)
++#else
+ #define VM_PAGE_GET_CLUMP(m)    ((VM_PAGE_GET_PHYS_PAGE(m)) >> vm_clump_shift)
+ #define VM_PAGE_GET_COLOR(m)    ((VM_PAGE_GET_CLUMP(m)) & vm_color_mask)
+-
+-#endif  /* defined(__arm__) || defined(__arm64__) */
++#endif
+ 
+ 
+ 
+diff --git a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
+--- a/osfmk/vm/vm_resident.c
++++ b/osfmk/vm/vm_resident.c
+@@ -1401,14 +1401,13 @@
+ 	 * table entries. So the actual number of pages we get will be
+ 	 * less than this. To do someday: include that in the computation.
+ 	 *
+-	 * Also for ARM, we don't use the count of free_pages, but rather the
+-	 * range from last page to first page (ignore holes due to retired pages).
++	 * ARM64 keeps slots for retired pages in the descriptor array.
+ 	 */
+-#if defined(__arm__) || defined(__arm64__)
++#if defined(__arm64__)
+ 	mem_sz = pmap_free_pages_span() * (uint64_t)PAGE_SIZE;
+-#else /* defined(__arm__) || defined(__arm64__) */
++#else
+ 	mem_sz = pmap_free_pages() * (uint64_t)PAGE_SIZE;
+-#endif /* defined(__arm__) || defined(__arm64__) */
++#endif
+ 	mem_sz += round_page(virtual_space_start) - virtual_space_start;        /* Account for any slop */
+ 	npages = (uint_t)(mem_sz / (PAGE_SIZE + sizeof(*vm_pages)));    /* scaled to include the vm_page_ts */
+ 
+@@ -1559,9 +1558,13 @@
+ #if defined(__arm__) || defined(__arm64__)
+ 		if (i == 0) {
+ 			vm_first_phys_ppnum = phys_page;
+-			patch_low_glo_vm_page_info((void *)vm_page_array_beginning_addr,
+-			    (void *)vm_page_array_ending_addr, vm_first_phys_ppnum);
+-#if defined(__arm64__)
++#if defined(__arm__)
++			// An empty range tells coredump readers to use the stored page number.
++			patch_low_glo_vm_page_info(vm_page_array_beginning_addr,
++			    vm_page_array_beginning_addr, vm_first_phys_ppnum);
++#else
++			patch_low_glo_vm_page_info(vm_page_array_beginning_addr,
++			    vm_page_array_ending_addr, vm_first_phys_ppnum);
+ 		} else {
+ 			/*
+ 			 * pmap_next_page() may skip over pages reported bad by iboot.
+diff --git a/osfmk/arm/lowmem_vectors.c b/osfmk/arm/lowmem_vectors.c
+--- a/osfmk/arm/lowmem_vectors.c
++++ b/osfmk/arm/lowmem_vectors.c
+@@ -62,7 +62,7 @@
+ 	.lgManualPktAddr = (uint32_t)&manual_pkt,
+ #endif
+ 	.lgPmapMemQ = (uint32_t)&(pmap_object_store.memq),
+-	.lgPmapMemPageOffset = offsetof(struct vm_page_with_ppnum, vmp_phys_page),
++	.lgPmapMemPageOffset = offsetof(struct vm_page, vmp_phys_page),
+ 	.lgPmapMemChainOffset = offsetof(struct vm_page, vmp_listq),
+ 	.lgPmapMemPagesize = (uint32_t)sizeof(struct vm_page),
+ 	.lgPmapMemStartAddr = -1,
+diff --git a/osfmk/arm/lowglobals.h b/osfmk/arm/lowglobals.h
+--- a/osfmk/arm/lowglobals.h
++++ b/osfmk/arm/lowglobals.h
+@@ -54,7 +54,7 @@
+ 	uint32_t      lgManualPktAddr;      /* 0xffff13A0 Pointer to manual packet structure */
+ 	uint32_t      lgRsv3A4;             /* 0xffff13A4 Reserved */
+ 	uint32_t      lgPmapMemQ;           /* 0xffff13A8 Pointer to PMAP memory queue */
+-	uint32_t      lgPmapMemPageOffset;  /* 0xffff13AC Offset of physical page member in vm_page_with_ppnum_t */
++	uint32_t      lgPmapMemPageOffset;  /* 0xffff13AC Offset of physical page member in struct vm_page */
+ 	uint32_t      lgPmapMemChainOffset; /* 0xffff13B0 Offset of listq in vm_page_t or vm_page_with_ppnum_t */
+ 	uint32_t      lgStaticAddr;         /* 0xffff13B4 Static allocation address */
+ 	uint32_t      lgStaticSize;         /* 0xffff13B8 Static allocation size */
+diff --git a/tools/lldbmacros/memory.py b/tools/lldbmacros/memory.py
+--- a/tools/lldbmacros/memory.py
++++ b/tools/lldbmacros/memory.py
+@@ -3515,11 +3515,11 @@
+ 
+ 
+ def _vm_page_get_phys_page(page):
+-    if kern.arch == 'x86_64':
++    if page == 0:
++        return 0
++
++    if hasattr(page, 'vmp_phys_page'):
+         return page.vmp_phys_page
+-
+-    if page == 0 :
+-        return 0
+ 
+     m = unsigned(page)
+ 
+diff --git a/osfmk/tests/kernel_tests.c b/osfmk/tests/kernel_tests.c
+--- a/osfmk/tests/kernel_tests.c
++++ b/osfmk/tests/kernel_tests.c
+@@ -848,7 +848,12 @@
+ 
+ 	// check the constant values in lowGlo
+ 	T_ASSERT_EQ_ULONG(lowGlo.lgPmapMemQ, ((typeof(lowGlo.lgPmapMemQ)) & (pmap_object_store.memq)), NULL);
++#if defined(__arm__)
++	T_ASSERT_EQ_ULONG(lowGlo.lgPmapMemPageOffset, offsetof(struct vm_page, vmp_phys_page), NULL);
++	T_ASSERT_EQ_ULONG(lowGlo.lgPmapMemStartAddr, lowGlo.lgPmapMemEndAddr, NULL);
++#else
+ 	T_ASSERT_EQ_ULONG(lowGlo.lgPmapMemPageOffset, offsetof(struct vm_page_with_ppnum, vmp_phys_page), NULL);
++#endif
+ 	T_ASSERT_EQ_ULONG(lowGlo.lgPmapMemChainOffset, offsetof(struct vm_page, vmp_listq), NULL);
+ 	T_ASSERT_EQ_ULONG(lowGlo.lgPmapMemPagesize, sizeof(struct vm_page), NULL);
+ 
+@@ -862,6 +867,7 @@
+ 	astris_vm_page_queue_iterate(lowGlo.lgPmapMemQ, p)
+ 	{
+ 		ppnum_t ppnum   = astris_vm_page_get_phys_page(p);
++		T_ASSERT_EQ_ULONG(ppnum, VM_PAGE_GET_PHYS_PAGE((vm_page_t)p), NULL);
+ 		pmap_paddr_t pa = (pmap_paddr_t)astris_ptoa(ppnum);
+ 		T_ASSERT_GE_ULONG(pa, gPhysBase, NULL);
+ 		T_ASSERT_LT_ULONG(pa, gPhysBase + gPhysSize, NULL);

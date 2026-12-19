@@ -1,0 +1,408 @@
+{
+  "target": "build",
+  "kernel_symbol_inputs": [
+    "{kernel_archive}"
+  ],
+  "include_dir": [
+    "{source}/osfmk",
+    "{platform_dir}/drivers/Include"
+  ],
+  "prepare_dir": [
+    "{sdk}/usr/local/include/kernel",
+    "{header_objects}/EXPORT_HDRS/libsa"
+  ],
+  "dispatch_headers": "{libdispatch_source}/os",
+  "dispatch_header_output": "{sdk}/usr/local/include/os",
+  "unifdef_options": [
+    "-DKERNEL=1",
+    "-DOS_FIREHOSE_SPI=1",
+    "-DOS_VOUCHER_ACTIVITY_SPI_TYPES=1",
+    "-UOS_VOUCHER_ACTIVITY_SPI"
+  ],
+  "link_options": [
+    "-L{sdk}/usr/local/lib/kernel",
+    "-lfirehose_kernel",
+    "{profile_runtime}"
+  ],
+  "link_deps": [
+    "{profile_runtime}"
+  ],
+  "profile_runtime": "{compiler_resource}/lib/darwin/libclang_rt.cc_kext_watchos.a",
+  "platform_sdk": "watchos",
+  "paths": {
+    "output": ".",
+    "kernelcache": "ipsw/kernelcache",
+    "trustcache": "ipsw/trustcache",
+    "prelinked_kernel": "kernel/kernel.macho",
+    "kext_linker": "tools/link-kext",
+    "source": "xnu/source",
+    "sdk": ".cache/fakeroot",
+    "availability_tool": "{AvailabilityVersions_source}/availability.pl",
+    "objects": "xnu/obj",
+    "symbols": "xnu/sym",
+    "dst": "xnu/ios-dst",
+    "header_objects": "xnu/obj",
+    "header_symbols": "xnu/sym",
+    "startup_record": "xnu/obj/{kernel_config}_ARM_{machine_config}/osfmk/{kernel_config}/startup.o.json",
+    "compile_record": "xnu/obj/{kernel_config}_ARM_{machine_config}/iokit/{kernel_config}/IOPlatformExpert.cpo.json",
+    "kernel": "xnu/obj/{kernel_config}_ARM_{machine_config}/mach.{kernel_config_lower}.{machine_config_lower}.unstripped",
+    "kernel_archive": "xnu/obj/{kernel_config}_ARM_{machine_config}/mach.{kernel_config_lower}.{machine_config_lower}.link/mach.{kernel_config_lower}.{machine_config_lower}.a",
+    "firehose_archive": ".cache/fakeroot/usr/local/lib/kernel/libfirehose_kernel.a",
+    "adt": "device-tree/device-tree.adt"
+  },
+  "environment": {
+    "KERNEL_SDKROOT": "{sdk}",
+    "XNU_AVAILABILITY_PL": "{availability_tool}"
+  },
+  "make": {
+    "SDKROOT": "{sdk_name}",
+    "ARCH_CONFIGS": "ARM",
+    "MACHINE_CONFIGS": "{machine_config}",
+    "KERNEL_CONFIGS": "{kernel_config}",
+    "ARCH_STRING_FOR_CURRENT_MACHINE_CONFIG": "{arch}",
+    "DEPLOYMENT_TARGET_FLAGS": "-mwatchos-version-min={deployment_target} -DXNU_TARGET_OS_WATCH",
+    "DEPLOYMENT_LINKER_FLAGS": "-Wl,-watchos_version_min,{deployment_target}",
+    "LD_KERNEL_LIBS": "",
+    "BUILD_LTO": "0",
+    "BUILD_WERROR": "1",
+    "OBJROOT": "{objects}",
+    "SYMROOT": "{symbols}",
+    "DSTROOT": "{dst}",
+    "BUILD_DSYM": "0",
+    "DO_CTFMERGE": "0"
+  },
+  "headers_make": {
+    "SDKROOT": "{sdk_name}",
+    "OBJROOT": "{header_objects}",
+    "SYMROOT": "{header_symbols}",
+    "DSTROOT": "{sdk}"
+  },
+  "compile_options": {
+    "startup.o_CFLAGS_ADD": "-MJ{startup_record}",
+    "IOPlatformExpert.cpo_CFLAGS_ADD": "-DXNU_SPRD_GRAPHICS_CONSOLE=1 -MJ{compile_record}",
+    "pe_init.o_CFLAGS_ADD": "-DXNU_SPRD_GRAPHICS_CONSOLE=1",
+    "video_console.o_CFLAGS_ADD": "-DXNU_SPRD_GRAPHICS_CONSOLE=1",
+    "sprd_graphics_console.o_CFLAGS_ADD": "-DXNU_SPRD_GRAPHICS_CONSOLE=1 -mno-unaligned-access"
+  },
+  "ctf": {},
+  "firehose": {
+    "reference": "libdispatch",
+    "xcconfig": "xcodeconfig/libfirehose_kernel.xcconfig",
+    "patches": [],
+    "header_suffix": " $(SDKROOT)/usr/include $(FAKEROOT_DIR)/usr/local/include {source}/EXTERNAL_HEADERS",
+    "replace": [
+      {
+        "old": "$(SDKROOT)/System/Library/Frameworks/Kernel.framework",
+        "new": "$(FAKEROOT_DIR)/System/Library/Frameworks/Kernel.framework"
+      },
+      {
+        "old": "$(SDKROOT)/usr/local/include",
+        "new": "$(FAKEROOT_DIR)/usr/local/include"
+      }
+    ],
+    "work": "firehose",
+    "project": "libdispatch.xcodeproj",
+    "targets": [
+      "libfirehose_kernel"
+    ],
+    "config": "Release",
+    "sdk": "{sdk_name}",
+    "arch": "{arch}",
+    "settings": {
+      "GCC_TREAT_WARNINGS_AS_ERRORS": "YES",
+      "ENABLE_BITCODE": "NO",
+      "OBJROOT": "{firehose_objects}",
+      "SYMROOT": "{firehose_symbols}",
+      "DSTROOT": "{sdk}",
+      "FAKEROOT_DIR": "{sdk}",
+      "WATCHOS_DEPLOYMENT_TARGET": "{deployment_target}",
+      "PRODUCT_NAME": "firehose_kernel"
+    }
+  },
+  "header_copy": [
+    {
+      "source": "{libplatform_source}/include",
+      "dst": "{sdk}/usr/local/include"
+    },
+    {
+      "source": "{libplatform_source}/private",
+      "dst": "{sdk}/usr/local/include"
+    },
+    {
+      "source": "{libplatform_source}/private/platform",
+      "dst": "{sdk}/System/Library/Frameworks/Kernel.framework/Versions/A/PrivateHeaders/platform"
+    },
+    {
+      "source": "{storage_source}",
+      "dst": "{sdk}/System/Library/Frameworks/Kernel.framework/Versions/A/Headers/IOKit/storage",
+      "pattern": "*.h"
+    },
+    {
+      "source": "{libpthread_source}/private/pthread",
+      "dst": "{sdk}/usr/local/include/pthread"
+    },
+    {
+      "source": "{IOHIDFamily_source}/IOHIDFamily",
+      "dst": "{sdk}/System/Library/Frameworks/Kernel.framework/Versions/A/Headers/IOKit/hid",
+      "pattern": "*.h"
+    }
+  ],
+  "provider": [
+    {
+      "name": "storage",
+      "work": "iostorage",
+      "record": "compile_record",
+      "reference": "IOStorageFamily",
+      "archive": "libIOStorageFamily.a",
+      "namespace_prefix": "iostorage_",
+      "force_load": true,
+      "patches": [
+        "{platform_dir}/patches/iostorage/public-xcode.patch"
+      ],
+      "sources": [
+        "IOApplePartitionScheme.cpp",
+        "IOBlockStorageDevice.cpp",
+        "IOBlockStorageDriver.cpp",
+        "IOFDiskPartitionScheme.cpp",
+        "IOFilterScheme.cpp",
+        "IOGUIDPartitionScheme.cpp",
+        "IOMedia.cpp",
+        "IOMediaBSDClient.cpp",
+        "IOPartitionScheme.cpp",
+        "IOStorage.cpp",
+        "IORequest.cpp",
+        "IORequestsPool.cpp",
+        "IOUserBlockStorageDevice_kext.cpp",
+        "DerivedSources/IOUserBlockStorageDevice.cpp"
+      ],
+      "record_remove_flags": [
+        "-Weverything"
+      ],
+      "compile_profile": "kernel_sdk",
+      "compile_options": [
+        "-Wall",
+        "-Wno-error=unused-but-set-variable",
+        "-DIOLOCKS_INLINE=1",
+        "-I{storage_source}",
+        "-I{platform_sdk}/usr/include"
+      ],
+      "generate": [
+        [
+          "mkdir",
+          "-p",
+          "{storage_source}/DerivedSources"
+        ],
+        [
+          "xcrun",
+          "iig",
+          "--framework-name",
+          "BlockStorageDeviceDriverKit",
+          "--deployment-target",
+          "{deployment_target}",
+          "--header",
+          "{storage_source}/BlockStorageDeviceDriverKit/IOUserBlockStorageDevice.h",
+          "--impl",
+          "{storage_source}/DerivedSources/IOUserBlockStorageDevice.cpp",
+          "--def",
+          "{storage_source}/BlockStorageDeviceDriverKit/IOUserBlockStorageDevice.iig",
+          "--",
+          "-x",
+          "c++",
+          "-std=c++11",
+          "-D__IIG=1",
+          "-target",
+          "unknown-apple-watchos{deployment_target}",
+          "-I{source}/iokit",
+          "-I{driverkit_sdk}/System/Library/Frameworks/DriverKit.framework/Headers",
+          "-I{storage_source}"
+        ]
+      ]
+    }
+  ],
+  "local_kexts": {
+    "segment_align": 4096,
+    "host_compile": [
+      "xcrun",
+      "--sdk",
+      "macosx",
+      "clang",
+      "-std=c11",
+      "-Wall",
+      "-Wextra",
+      "-Werror",
+      "-I",
+      "{source}/libkern",
+      "{tree}/tools/link-kext/link-kext.c",
+      "{macos_sdk}/usr/lib/system/libkxld.tbd",
+      "-o",
+      "{kext_linker}"
+    ],
+    "runtime_sources": [
+      "libkern/kmod/c_start.c",
+      "libkern/kmod/c_stop.c"
+    ],
+    "link_order": [
+      "__TEXT"
+    ],
+    "bundle_link": [
+      "xcrun",
+      "ld",
+      "-kext",
+      "-arch",
+      "{arch}",
+      "-watchos_version_min",
+      "{deployment_target}",
+      "-o",
+      "{bundle}"
+    ],
+    "compile_profile": "kernel_sdk"
+  },
+  "patch_dir": [
+    "{platform_dir}/patches/xnu"
+  ],
+  "driver": [
+    {
+      "name": "ArmDTPlatform",
+      "compile_profile": "kernel_sdk"
+    },
+    {
+      "name": "ArmCpu",
+      "sources": [
+        "{platform_dir}/drivers/ArmCpu/ArmCpu.cpp",
+        "{platform_dir}/drivers/ArmCpu/SC9832ECpuClock.cpp"
+      ],
+      "compile_profile": "kernel_sdk"
+    },
+    {
+      "name": "SC9832ETrusty",
+      "sources": [
+        "{platform_dir}/drivers/SC9832ETrusty/SC9832ETrusty.cpp",
+        "{platform_dir}/drivers/SC9832ETrusty/TrustySmc.cpp",
+        "{platform_dir}/drivers/SC9832ETrusty/TrustyLog.cpp",
+        "{platform_dir}/drivers/SC9832ETrusty/TrustyIpc.cpp",
+        "{platform_dir}/drivers/SC9832ETrusty/TrustyVirtio.cpp"
+      ],
+      "compile_profile": "kernel_sdk"
+    },
+    {
+      "name": "SC9832EEmmc",
+      "compile_profile": "kernel_sdk"
+    }
+  ],
+  "local_kext": [
+    "SC9832EPmic",
+    {
+      "name": "SC9832EBattery",
+      "link_options": [
+        "{profile_runtime}"
+      ]
+    },
+    "SC9832EMusb",
+    "SC9832ECrypto",
+    "UsbSerial",
+    "AppleKeyStoreState",
+    "VolatileNVRAM",
+    "SC9832EDisplay",
+    "SC9832EWatchdog",
+    {
+      "name": "SC9832EPanfrost",
+      "sources": [
+        "{platform_dir}/drivers/SC9832EPanfrost/SC9832EPanfrost.cpp",
+        "{platform_dir}/drivers/SC9832EPanfrost/PanfrostBoard.cpp",
+        "{platform_dir}/drivers/SC9832EPanfrost/PanfrostGpu.c",
+        "{platform_dir}/drivers/SC9832EPanfrost/PanfrostPlatform.c",
+        "{platform_dir}/drivers/SC9832EPanfrost/PanfrostMemory.cpp",
+        "{platform_dir}/drivers/SC9832EPanfrost/PanfrostMmu.c",
+        "{platform_dir}/drivers/SC9832EPanfrost/PanfrostPageTable.c",
+        "{platform_dir}/drivers/SC9832EPanfrost/PanfrostJob.c",
+        "{platform_dir}/drivers/SC9832EPanfrost/PanfrostBuffers.cpp",
+        "{platform_dir}/drivers/SC9832EPanfrost/PanfrostSync.cpp",
+        "{platform_dir}/drivers/SC9832EPanfrost/PanfrostEvents.cpp",
+        "{platform_dir}/drivers/SC9832EPanfrost/PanfrostTasks.cpp",
+        "{platform_dir}/drivers/SC9832EPanfrost/PanfrostResourceMemory.cpp"
+      ],
+      "link_options": [
+        "{profile_runtime}"
+      ]
+    },
+    {
+      "name": "SC9832EThermal",
+      "sources": [
+        "{platform_dir}/drivers/SC9832EThermal/SC9832EThermal.cpp",
+        "{platform_dir}/drivers/SC9832EThermal/SC9832EThermalHardware.cpp",
+        "{platform_dir}/drivers/SC9832EThermal/SC9832ETemperatureEvents.cpp"
+      ],
+      "link_options": [
+        "{profile_runtime}"
+      ]
+    }
+  ],
+  "arch": "armv7k",
+  "kernel_options": {
+    "DEVELOPMENT": {
+      "mach_assert": 1,
+      "debug": 1
+    },
+    "RELEASE": {
+      "mach_assert": 0,
+      "debug": 0
+    }
+  },
+  "machine_config": "SC9832E",
+  "deployment_target": "8.5",
+  "compile_profiles": {
+    "kernel_sdk": [
+      "-mkernel",
+      "-include",
+      "{platform_sdk}/usr/include/TargetConditionals.h",
+      "-isystem",
+      "{sdk}/System/Library/Frameworks/Kernel.framework/Versions/A/Headers",
+      "-isystem",
+      "{sdk}/System/Library/Frameworks/Kernel.framework/Versions/A/PrivateHeaders",
+      "-isystem",
+      "{platform_sdk}/usr/include"
+    ]
+  },
+  "tool_sdks": {
+    "driverkit_sdk": "driverkit",
+    "macos_sdk": "macosx"
+  },
+  "bootstrap_make": {
+    "BUILD_STATIC_LINK": 1,
+    "BUILD_XNU_LIBRARY": 0,
+    "LD_KERNEL_ARCHIVES": "-L{sdk}/usr/local/lib/kernel -lfirehose_kernel {profile_runtime}"
+  },
+  "userland_sources": {
+    "libdrm": [],
+    "mesa": ["{platform_dir}/patches/mesa/0001-spreadsilicon.patch"]
+  },
+  "host_build": [
+    ["ln", "-s", "../../libdrm", "{output}/userland/mesa/include/mali-drm"],
+    ["ln", "-s", "{tree}/{platform_dir}/userland/air2nir", "{output}/userland/mesa/src/compiler/air"],
+    ["ln", "-s", "{tree}/{platform_dir}/userland/mali-metal", "{output}/userland/mesa/src/gallium/targets/mali-metal"],
+    ["mkdir", "-p", "{output}/drivers/SC9832EPanfrost"],
+    ["ln", "-sf", "{tree}/{platform_dir}/drivers/SC9832EPanfrost/PanfrostABI.h", "{output}/drivers/SC9832EPanfrost/PanfrostABI.h"],
+    [
+      "make",
+      "--no-print-directory",
+      "-C",
+      "{tree}/{platform_dir}/userland/air2nir",
+      "MESA_SOURCE={output}/userland/mesa",
+      "OUT={output}/userland/air2nir",
+      "VENV={output}/userland/air2nir/venv"
+    ],
+    [
+      "make",
+      "--no-print-directory",
+      "-C",
+      "{tree}/{platform_dir}/userland/mali-metal",
+      "MESA_SOURCE={output}/userland/mesa",
+      "XNU_SOURCE={source}",
+      "SDK={sdk_name}",
+      "ARCH={arch}",
+      "DEPLOYMENT_TARGET={deployment_target}",
+      "OUT={output}/userland/mali-metal",
+      "VENV={output}/userland/air2nir/venv"
+    ]
+  ]
+}

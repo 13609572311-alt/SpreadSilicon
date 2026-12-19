@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+
+/ {
+    name = "device-tree";
+    cpus {
+        cpu0 {
+            state = "running";
+            reg = <0x0>;
+            device_type = "cpu";
+            compatible = "arm,cortex-a53";
+            timebase-frequency = <0x18cba80>;
+            clock-frequency = <1400000000>;
+        };
+        cpu1 {
+            state = "stopped";
+            reg = <0x1>;
+            device_type = "cpu";
+            compatible = "arm,cortex-a53";
+            timebase-frequency = <0x18cba80>;
+            clock-frequency = <1400000000>;
+        };
+        cpu2 {
+            state = "stopped";
+            reg = <0x2>;
+            device_type = "cpu";
+            compatible = "arm,cortex-a53";
+            timebase-frequency = <0x18cba80>;
+            clock-frequency = <1400000000>;
+        };
+        cpu3 {
+            state = "stopped";
+            reg = <0x3>;
+            device_type = "cpu";
+            compatible = "arm,cortex-a53";
+            timebase-frequency = <0x18cba80>;
+            clock-frequency = <1400000000>;
+        };
+    };
+    psci {
+        compatible = "arm,psci-1.0";
+        method = "smc";
+    };
+    arm-io {
+        device_type = "soc";
+        user-crash-log-data-mount = "/private/var";
+        user-crash-log-path = "/private/var/log/user-crash.log";
+        #address-cells = <0x2>;
+        #size-cells = <0x2>;
+        ranges = /bits/ 64 <0x0 0x12000000 0x60000000>;
+        intc {
+            compatible = "arm,gic-400";
+            reg = /bits/ 64 <0x1000 0x1000 0x2000 0x2000>;
+        };
+        timer {
+            compatible = "arm,armv8-timer";
+            clock-frequency = <0x18cba80>;
+            physical-interrupt = <0x1e>;
+            virtual-interrupt = <0x1a>;
+        };
+        cpu-clock {
+            compatible = "sprd,sc9832e-cpu-clock";
+            reg = /bits/ 64 <0x0ee00000 0x1000 0x2e2e0000 0x3000 0x2e2b0000 0x3000
+                            0x2e3f0000 0x8 0x2e240000 0x2000 0x2e380000 0x10000 0x21000000 0x1000>;
+            clock-frequency = <1400000000>;
+            reference-frequency = <26000000>;
+            operating-microvolts = <1043750 1096875 1150000 1150000>;
+            adi-slave-offset = <0x8000>;
+            aon-adi-clock-mask = <0x414000>;
+            efuse-clock-mask = <0x2000>;
+            efuse-binning-block = <39>;
+            efuse-binning-mask = <0x0f00>;
+            adi-timeout-us = <2000>;
+            hwlock-timeout-us = <5000>;
+            efuse-settle-us = <1000>;
+            pll-settle-us = <240>;
+            alternate-clock-selector = <2>;
+            pll-clock-selector = <3>;
+            pll-bias = <2>;
+            minimum-atb-divider = <3>;
+            minimum-axi-divider = <3>;
+            minimum-debug-divider = <3>;
+            regulator-min-microvolt = <400000>;
+            voltage-step-microvolt = <3125>;
+            voltage-ramp-microvolt = <25000>;
+            voltage-settle-us = <5>;
+        };
+        dpu {
+            compatible = "sprd,dpu-lite-r1p0";
+            device_type = "display-subsystem";
+            reg = /bits/ 64 <0xe800000 0x1000>;
+            interrupt = <0x4e>;
+            frame-timeout-us = <0x7a120>;
+        };
+        usb {
+            compatible = "sprd,sc9832e-musb";
+            reg = /bits/ 64 <0xe200000 0x2000 0xee00000 0x4000 0x2e2e0000 0x10000 0x2e3e0000 0x10000 0x2e380000 0x10000 0x21000000 0x1000>;
+            interrupt = <0x57>;
+            phy-tune = <0x5af33>;
+            inherit-phy-power = <0x1>;
+            endpoint-count = <0x10>;
+            fifo-ram-bytes = <0x8000>;
+            max-transfer-bytes = <0x100000>;
+            request-timeout-ms = <0x1388>;
+            dma-buffer-bytes = <0x10000>;
+            dma-fragment-wait = <0x8>;
+            dma-stop-timeout-us = <0x2710>;
+            core-reset-delay-ms = <0x14>;
+            phy-settle-delay-ms = <0x2>;
+            reconnect-delay-ms = <0x64>;
+            adi-slave-offset = <0x8000>;
+            vbus-eic-offset = <0x280>;
+            vbus-mask = <0x1>;
+            adi-timeout-us = <0x7d0>;
+            hwlock-timeout-us = <0x1388>;
+            vbus-poll-ms = <0x64>;
+            fifo-config = <0x1 0x200 0x200 0x1 0x1 0x2 0x200 0x200 0x1 0x1 0x3 0x200 0x200 0x1 0x1 0x4 0x400 0x1000 0x1 0x1 0x5 0x200 0x200 0x0 0x0 0x6 0x200 0x200 0x1 0x1 0x7 0x200 0x200 0x1 0x1 0x8 0x200 0x200 0x1 0x1 0x9 0x200 0x200 0x1 0x1 0xa 0x200 0x200 0x1 0x1 0xb 0x200 0x200 0x1 0x1 0xc 0x200 0x200 0x1 0x1 0xd 0x40 0x40 0x0 0x0 0xe 0x40 0x40 0x0 0x0 0xf 0x40 0x40 0x0 0x0>;
+        };
+        pmic {
+            rtc-offset = <0x200>;
+            rtc-epoch = <1546300800>;
+            fgu-offset = <0xa00>;
+            fgu-voltage-efuse-block = <3>;
+            fgu-sample-retries = <100>;
+            battery-vbus-offset = <0x280>;
+            battery-vbus-mask = <1>;
+            compatible = "sprd,sc2721";
+            reg = /bits/ 64 <0x2e380000 0x10000 0x2e2e0000 0x3000 0x21000000 0x1000>;
+            adi-slave-offset = <0x8000>;
+            adi-fifo-retries = <1000>;
+            adi-read-retries = <2000>;
+            hwlock-timeout-us = <5000000>;
+            aon-adi-clock-mask = <0x414000>;
+            efuse-offset = <0x300>;
+            efuse-timeout-us = <3000000>;
+            watchdog-offset = <0x40>;
+            restart-watchdog-ticks = <1>;
+        };
+        thermal {
+            compatible = "sprd,sc9832e-thermal";
+            reg = /bits/ 64 <0x2e300000 0x100 0x2e2f0000 0x100 0x2e2e0000 0x3000 0x2e240000 0x2000 0x2e380000 0x10000 0x21000000 0x1000>;
+            poll-interval-ms = <1000>;
+            critical-millicelsius = <120000>;
+            adi-slave-offset = <0x8000>;
+            adi-timeout-us = <2000>;
+            hwlock-timeout-us = <5000>;
+            efuse-timeout-us = <5000>;
+            adc-timeout-us = <1000>;
+            aon-adi-clock-mask = <0x414000>;
+            thermal-clock-mask = <0x80002>;
+            efuse-clock-mask = <0x2000>;
+            thermal-calibration-block = <44>;
+            thermal-calibration-k = <903>;
+            thermal-calibration-b = <71290>;
+            thermal-calibration-fields = <24 17 16 9 2 1>;
+            board-adc-nominal-counts = <341 3413>;
+        };
+        watchdog {
+            compatible = "sprd,sc9832e-watchdog";
+            reg = /bits/ 64 <0x2e310000 0x1000 0x2e2e0000 0x3000>;
+            interrupt = <0x9c>;
+            clock-frequency = <0x8000>;
+            clock-enable-mask = <0x100>;
+            rtc-enable-mask = <0x200>;
+            reset-timeout-seconds = <0x78>;
+            panic-margin-seconds = <0xa>;
+            load-timeout-us = <0x2710>;
+        };
+        buttons {
+            compatible = "sprd,sc9832e-buttons";
+            reg = /bits/ 64 <0x2e210000 0x1000 0x2e2e0000 0x2000 0x2e380000 0x10000 0x21000000 0x1000>;
+            aon-clock-mask = <0x414000>;
+            adi-slave-offset = <0x8000>;
+            power-eic-offset = <0x280>;
+            adi-timeout-us = <0x7d0>;
+            hwlock-timeout-us = <0x1388>;
+        };
+        gpio {
+            compatible = "sprd,ap-gpio";
+            reg = /bits/ 64 <0x2e280000 0x1000>;
+            phandle = <0x10>;
+            gpio-controller;
+            #gpio-cells = <0x2>;
+            interrupt = <0x43>;
+        };
+        i2c3 {
+            compatible = "sprd,r8p0-i2c";
+            #address-cells = <0x1>;
+            #size-cells = <0x0>;
+            interrupt = <0x2e>;
+            reg = /bits/ 64 <0x5e800000 0x1000 0x2e280000 0x1000 0xf500000 0x1000 0x5f300000 0x3000 0x2e2e0000 0x10000 0x2e380000 0x10000 0x21000000 0x1000 0x2e2a0000 0x10000>;
+            source-clock-hz = <0x18cba80>;
+            transaction-timeout-us = <0x2710>;
+            adi-slave-offset = <0x8000>;
+            adi-timeout-us = <0x7d0>;
+            hwlock-timeout-us = <0x1388>;
+            apb-clock-mask = <0x800>;
+            aon-clock-mask = <0x510008>;
+            clock-mux-offset = <0x40>;
+            clock-mux-mask = <0x703>;
+            clock-mux-value = <0x0>;
+        };
+        emmc {
+            compatible = "sprd,sdhc-r10";
+            reg = /bits/ 64 <0xe600000 0x1000 0xf500000 0x1000 0xee00000 0x3000>;
+            interrupt = <0x5c>;
+            clock-frequency = <0x173eed80>;
+            clock-selector = <0x4>;
+            max-frequency = <0x3197500>;
+            bus-width = <0x8>;
+            read-only = <0x0>;
+            max-transfer-bytes = <0x80000>;
+            command-timeout-us = <0x186a0>;
+            data-timeout-us = <0x1e8480>;
+            busy-timeout-us = <0x4c4b40>;
+            initialization-timeout-us = <0xf4240>;
+        };
+    };
+};
