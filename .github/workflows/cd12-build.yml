@@ -1,0 +1,63 @@
+# 没有 Mac 时的替代：用 GitHub Actions 的 macOS runner 跑 build.sh
+# 用法：把本文件复制到你的 fork 仓库的 .github/workflows/cd12-build.yml，
+#      推到分支（如 add-chaodai-cd12）后会自动触发；也可在 Actions 页面手动 Re-run。
+# 说明：公开仓库的 fork 使用 macOS runner 不扣 Actions 分钟数；产物在 run 的 Artifacts 里下载。
+name: Build CD12 (watchOS 8.8.1)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "device/chaodai/cd12/**"
+      - "platform/sc9832e/**"
+      - "tools/**"
+      - "build.sh"
+      - ".github/workflows/cd12-build.yml"
+
+jobs:
+  build:
+    # 标准 macOS runner：约 14 GB 可用磁盘。磁盘更紧可换 macos-13 / larger runner。
+    runs-on: macos-14
+    timeout-minutes: 350
+    steps:
+      - name: Checkout (含 xdtc 子模块)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: 环境自检（Xcode / watchOS SDK / 磁盘）
+        run: |
+          sw_vers
+          uname -m
+          xcodebuild -version
+          xcrun --sdk watchos --show-sdk-path
+          echo "before:"; df -h /
+
+      - name: 释放磁盘空间（删掉当前未选中的多余 Xcode、模拟器缓存等）
+        run: |
+          set -x
+          ACTIVE=$(xcode-select -p)
+          echo "active Xcode: $ACTIVE"
+          for app in /Applications/Xcode*.app; do
+            [ "$app" = "${ACTIVE%/Contents/Developer}" ] || sudo rm -rf "$app" || true
+          done
+          sudo rm -rf /Library/Developer/CoreSimulator/Caches/* || true
+          sudo rm -rf "$HOME/Library/Developer/CoreSimulator/Caches/"* || true
+          sudo rm -rf "$HOME/Library/Caches/Homebrew/"* || true
+          echo "after:"; df -h /
+
+      - name: 构建 CD12 (DEBUG)
+        run: |
+          ./build.sh --list
+          ./build.sh -d cd12 -v watchos-8.8.1-19U512 -r DEBUG
+
+      - name: 上传构建产物
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cd12-watchos-8.8.1-19U512-debug
+          path: |
+            out/chaodai/cd12/watchos-8.8.1-19U512/debug/
+          if-no-files-found: warn
+          retention-days: 14
