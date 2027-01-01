@@ -8,6 +8,7 @@
 | --- | --- | --- | --- | --- | --- |
 | [Divo DW99](device/divo/dw99/README.md) | SC9832E | watchOS 8.8.1 | armv7k | XNU 8020.140.41 | 正常启动 |
 | [Divo DW99](device/divo/dw99/README.md) | SC9832E | iOS 12.1 | arm64 | XNU 4903.221.2 | 早期版本，已弃用 |
+| [Chaodai CD12](device/chaodai/cd12/README.md) | W377E (SC9832E) | watchOS 8.8.1 | armv7k | XNU 8020.140.41 | 移植中（未实机验证） |
 
 ## 构建命令
 
