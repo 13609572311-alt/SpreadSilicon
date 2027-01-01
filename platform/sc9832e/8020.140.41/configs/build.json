@@ -250,7 +250,9 @@
       "-kext",
       "-arch",
       "{arch}",
-      "-watchos_version_min",
+      "-platform_version",
+      "watchos",
+      "{deployment_target}",
       "{deployment_target}",
       "-o",
       "{bundle}"
