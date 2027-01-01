@@ -47,8 +47,16 @@ jobs:
           sudo rm -rf "$HOME/Library/Caches/Homebrew/"* || true
           echo "after:"; df -h /
 
+      - name: 选择 Python 3.12（runner 的 Homebrew Python 3.15 会让 air2nir 的 pip 24.3.1 报错）
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
       - name: 构建 CD12 (DEBUG)
+        env:
+          PYTHON: python3.12
         run: |
+          python3 --version
           ./build.sh --list
           ./build.sh -d cd12 -v watchos-8.8.1-19U512 -r DEBUG
 
