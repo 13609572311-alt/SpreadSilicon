@@ -1,11 +1,19 @@
 name: probe
 on: [push, workflow_dispatch]
 jobs:
-  u:
-    runs-on: ubuntu-latest
+  m13:
+    runs-on: macos-13
     steps:
-      - run: echo hello
-  m:
+      - run: sw_vers
+  m14:
     runs-on: macos-14
+    steps:
+      - run: sw_vers
+  m15:
+    runs-on: macos-15
+    steps:
+      - run: sw_vers
+  mlatest:
+    runs-on: macos-latest
     steps:
       - run: sw_vers
