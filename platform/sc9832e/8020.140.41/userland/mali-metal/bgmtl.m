@@ -56,8 +56,6 @@ struct MTLTargetDeviceArch {
 - (id)newRenderPipelineDescriptorWithSerializedData:(dispatch_data_t)data deserializationContext:(id)context;
 - (id)newComputePipelineDescriptorWithSerializedData:(dispatch_data_t)data deserializationContext:(id)context;
 @end
-@interface MTLCommandQueueDescriptor : NSObject
-@end
 @interface _MTLObjectWithLabel : NSObject
 - (instancetype)init;
 - (NSString *)label;
@@ -659,7 +657,9 @@ ensure_protocol(Class cls, const char *proto)
 
 - (id)newCommandQueueWithDescriptor:(id)descriptor
 {
-   id use = descriptor ? [[descriptor retain] autorelease] : [[[MTLCommandQueueDescriptor alloc] init] autorelease];
+   Class descriptorClass = NSClassFromString(@"MTLCommandQueueDescriptor");
+   id use = descriptor ? [[descriptor retain] autorelease] :
+      descriptorClass ? [[[descriptorClass alloc] init] autorelease] : nil;
    return [[BGMTLCommandQueue alloc] initWithBGDevice:self descriptor:use];
 }
 
