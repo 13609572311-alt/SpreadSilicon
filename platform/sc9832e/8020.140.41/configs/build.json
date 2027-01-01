@@ -323,6 +323,10 @@
         "{platform_dir}/drivers/SC9832EPanfrost/PanfrostTasks.cpp",
         "{platform_dir}/drivers/SC9832EPanfrost/PanfrostResourceMemory.cpp"
       ],
+      "compile_options": [
+        "-fno-common",
+        "-fno-zero-initialized-in-bss"
+      ],
       "link_options": [
         "{profile_runtime}"
       ]
@@ -333,6 +337,10 @@
         "{platform_dir}/drivers/SC9832EThermal/SC9832EThermal.cpp",
         "{platform_dir}/drivers/SC9832EThermal/SC9832EThermalHardware.cpp",
         "{platform_dir}/drivers/SC9832EThermal/SC9832ETemperatureEvents.cpp"
+      ],
+      "compile_options": [
+        "-fno-common",
+        "-fno-zero-initialized-in-bss"
       ],
       "link_options": [
         "{profile_runtime}"
